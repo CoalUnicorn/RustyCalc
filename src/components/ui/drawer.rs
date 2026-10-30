@@ -50,6 +50,9 @@ impl DrawerWidth {
 pub fn Drawer(
     #[prop(into)] title: String,
     on_close: Callback<()>,
+    /// Escape can return to the manager while the close button closes the drawer.
+    #[prop(optional)]
+    on_escape: Option<Callback<()>>,
     #[prop(default = DrawerWidth::Medium)] width: DrawerWidth,
     children: Children,
 ) -> impl IntoView {
@@ -61,9 +64,10 @@ pub fn Drawer(
         use_document(),
         keydown,
         move |ev: web_sys::KeyboardEvent| {
-            if ev.key() == "Escape" {
+            if ev.key() == "Escape" && !ev.default_prevented() {
                 ev.prevent_default();
-                close();
+                ev.stop_propagation();
+                on_escape.unwrap_or(on_close).run(());
             }
         },
     );

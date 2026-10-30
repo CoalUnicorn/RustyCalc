@@ -82,6 +82,9 @@ pub struct WorkbookState {
     /// In-progress rule edit for the CF dialog. `None` while no rule is being
     /// edited (initial state, or after Save / Cancel).
     pub(crate) editing_cf_rule: Split<Option<CfRuleEditState>>,
+    pub(crate) cf_exit: Split<Option<CfExit>>,
+    pub(crate) cf_conflict: Split<Option<String>>,
+    pub(crate) cf_dirty: StoredValue<Option<Callback<(), bool>>, LocalStorage>,
     /// Which drawer range field (if any) is currently "armed" to capture the
     /// grid selection. `None` means no field is listening. While `Some`, an
     /// `Effect` in the `RangePickerInput` mirrors every selection change into
@@ -118,6 +121,7 @@ pub enum ActiveDrawer {
 /// `None` when no rule is being edited (initial state, or after Save/Cancel).
 #[derive(Debug, Clone)]
 pub struct CfRuleEditState {
+    pub(crate) owner: crate::components::panels::conditional_formatting::lifecycle::DraftOwner,
     pub(crate) source: SourceSnapshot,
     /// The sheet this rule belongs to, pinned when the edit begins. The CF
     /// drawer is non-modal, so without this Save would target whatever sheet is
@@ -129,6 +133,14 @@ pub struct CfRuleEditState {
     pub range: String,
     /// The rule being constructed, using IronCalc's `CfRuleInput`.
     pub rule: CfRuleInput,
+}
+
+/// The destination stays pending while the editor retains its local input.
+#[derive(Clone, Debug)]
+pub(crate) enum CfExit {
+    Manager,
+    Drawer(Option<ActiveDrawer>),
+    Edit(Box<CfRuleEditState>),
 }
 
 impl WorkbookState {
@@ -160,8 +172,69 @@ impl WorkbookState {
             active_drawer: Split::new(None),
             editing_named_range: Split::new(None),
             editing_cf_rule: Split::new(None),
+            cf_exit: Split::new(None),
+            cf_conflict: Split::new(None),
+            cf_dirty: StoredValue::new_local(None),
             range_capture: Split::new(None),
         }
+    }
+
+    pub(crate) fn request_cf_exit(&self, destination: CfExit) {
+        self.range_capture.set(None);
+        let dirty = self.cf_dirty.get_value().is_some_and(|check| check.run(()));
+        if self.editing_cf_rule.get_untracked().is_some() && dirty {
+            self.cf_exit.set(Some(destination));
+        } else {
+            self.finish_cf_exit(destination);
+        }
+    }
+
+    pub(crate) fn finish_cf_exit(&self, destination: CfExit) {
+        self.range_capture.set(None);
+        self.cf_exit.set(None);
+        self.cf_conflict.set(None);
+        match destination {
+            CfExit::Edit(edit) => self.editing_cf_rule.set(Some(*edit)),
+            CfExit::Manager => {
+                let index = self.editing_cf_rule.get_untracked().and_then(|e| e.index);
+                self.editing_cf_rule.set(None);
+                if let Some(index) = index {
+                    Self::focus_cf_element(&format!("cf-rule-{index}"));
+                } else {
+                    Self::focus_cf_element("cf-new");
+                }
+            }
+            CfExit::Drawer(destination) => {
+                self.editing_cf_rule.set(None);
+                self.active_drawer.set(destination);
+                Self::focus_cf_element(if destination == Some(ActiveDrawer::NamedRanges) {
+                    "named-ranges-open"
+                } else {
+                    "cf-open"
+                });
+            }
+        }
+    }
+
+    pub(crate) fn focus_cf_element(id: &str) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            let id = id.to_string();
+            // Rule rows may be replaced by the same action's format event.
+            request_animation_frame(move || {
+                if let Some(element) = document()
+                    .get_element_by_id(&id)
+                    .or_else(|| document().get_element_by_id("cf-new"))
+                    .or_else(|| document().get_element_by_id("workbook"))
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+                {
+                    let _ = element.focus();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = id;
     }
 
     pub(crate) fn advance_workbook_generation(&self) {
@@ -184,6 +257,8 @@ impl WorkbookState {
         self.active_drawer.set(None);
         self.editing_named_range.set(None);
         self.editing_cf_rule.set(None);
+        self.cf_exit.set(None);
+        self.cf_conflict.set(None);
         self.range_capture.set(None);
     }
 

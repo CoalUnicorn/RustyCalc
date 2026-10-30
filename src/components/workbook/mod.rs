@@ -33,12 +33,19 @@ pub fn Workbook() -> impl IntoView {
     let clipboard_store = expect_context::<StoredValue<Option<AppClipboard>, LocalStorage>>();
 
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Escape" && state.active_drawer.get_untracked().is_some() {
+            return;
+        }
         // Don't intercept keystrokes from panel form elements (Named Ranges, etc.).
         // Exception: the cell-editor <textarea> formula-bar must bubble Enter/Escape/Tab/Arrow
         // up to this handler, so we only block textarea when not in editing mode.
         if let Some(target) = ev.target() {
             use wasm_bindgen::JsCast;
             if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
+                // Drawer controls own their keys even while a grid edit exists.
+                if el.closest(".drawer").ok().flatten().is_some() {
+                    return;
+                }
                 let tag = el.tag_name().to_ascii_lowercase();
                 let is_editing = state.editing_cell.get_untracked().is_some();
                 if tag == "select" || ((tag == "input" || tag == "textarea") && !is_editing) {

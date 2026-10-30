@@ -28,7 +28,7 @@ use wasm_bindgen::JsCast;
 
 use crate::components::workbook::editing::formula_overlay::FormulaOverlay;
 use crate::coord::ActiveRef;
-use crate::input::formula::{read_value_and_cursor, suppress_navigation_defaults};
+use crate::input::formula::read_value_and_cursor;
 
 #[component]
 pub fn FormulaField(
@@ -44,6 +44,7 @@ pub fn FormulaField(
     /// Called on every keystroke with `(value, cursor)`. The caller persists
     /// both (cursor matters for future point-mode ref splicing).
     on_input: Callback<(String, usize)>,
+    #[prop(optional)] on_cursor: Option<Callback<usize>>,
     /// Visible rows of the textarea (default 1).
     #[prop(optional)]
     rows: Option<u32>,
@@ -61,9 +62,20 @@ pub fn FormulaField(
         on_input.run((v, cursor));
     };
 
-    // Enter/Tab/Escape: swallow the browser default but let the event bubble
-    // so the drawer's own buttons / Esc handler stay in control.
-    let on_keydown = move |ev: web_sys::KeyboardEvent| suppress_navigation_defaults(&ev);
+    let report_cursor = move |ev: web_sys::Event| {
+        if let (Some(callback), Some(target)) = (on_cursor, ev.target())
+            && let Some((_, position)) = read_value_and_cursor(&target)
+        {
+            callback.run(position);
+        }
+    };
+
+    // Tab retains normal form navigation. Escape belongs to the drawer.
+    let on_keydown = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Enter" {
+            ev.prevent_default();
+        }
+    };
 
     // Keep the overlay glued to the textarea's scroll position so long
     // formulas stay aligned.
@@ -95,6 +107,9 @@ pub fn FormulaField(
                 placeholder=placeholder
                 prop:value=move || value.get()
                 on:input=handle_input
+                on:select=report_cursor
+                on:click=move |ev: web_sys::MouseEvent| report_cursor(ev.into())
+                on:keyup=move |ev: web_sys::KeyboardEvent| report_cursor(ev.into())
                 on:keydown=on_keydown
                 on:scroll=on_scroll
             />

@@ -2,20 +2,18 @@
 
 use leptos::prelude::*;
 
-use crate::state::ActiveDrawer;
 use crate::state::WorkbookState;
+use crate::state::{ActiveDrawer, CfExit};
 
 #[component]
 pub fn ConditionalFormattingButton() -> impl IntoView {
     let state = expect_context::<WorkbookState>();
     let on_click = move |_: web_sys::MouseEvent| {
         state.range_capture.set(None);
-        state
-            .active_drawer
-            .set(Some(ActiveDrawer::ConditionalFormatting));
+        state.request_cf_exit(CfExit::Drawer(Some(ActiveDrawer::ConditionalFormatting)));
     };
     view! {
-        <button class="tb-btn" title="Conditional formatting" on:click=on_click>
+        <button id="cf-open" class="tb-btn" title="Conditional formatting" on:click=on_click>
             "Cond. Format"
         </button>
     }

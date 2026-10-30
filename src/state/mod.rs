@@ -23,3 +23,5 @@ pub use status::StatusMessage;
 pub use workbook_state::{
     ActiveDrawer, CfRuleEditState, ModelStore, RangeCaptureTarget, WorkbookState,
 };
+
+pub(crate) use workbook_state::CfExit;

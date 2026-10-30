@@ -13,7 +13,9 @@ use leptos::prelude::*;
 
 use crate::events::{FormatEvent, SpreadsheetEvent};
 use crate::model::{EvaluationMode, try_mutate};
-use crate::state::{ActiveDrawer, CfRuleEditState, ModelStore, StatusMessage, WorkbookState};
+use crate::state::{
+    ActiveDrawer, CfExit, CfRuleEditState, ModelStore, StatusMessage, WorkbookState,
+};
 
 /// Human-readable label for a CfRule variant.
 fn rule_label(rule: &CfRule) -> &'static str {
@@ -209,6 +211,8 @@ pub fn CfRuleList() -> impl IntoView {
     // sheet rather than read it lazily at click time.
     let active_sheet = Memo::new(move |_| {
         let _ = state.events.navigation.get();
+        let _ = state.events.structure.get();
+        let _ = state.current_uuid.get();
         model.with_value(|m| m.get_selected_sheet())
     });
 
@@ -217,6 +221,8 @@ pub fn CfRuleList() -> impl IntoView {
     // sheet changes. Empty while the dialog is closed (not mounted).
     let rules: Signal<Vec<ConditionalFormattingView>> = Signal::derive(move || {
         let _ = state.events.format.get();
+        let _ = state.events.structure.get();
+        let _ = state.current_uuid.get();
         let sheet = active_sheet.get();
         if state.active_drawer.get() != Some(ActiveDrawer::ConditionalFormatting) {
             return Vec::new();
@@ -225,6 +231,12 @@ pub fn CfRuleList() -> impl IntoView {
     });
 
     let delete_rule = move |index: u32| {
+        if state.editing_cf_rule.get_untracked().is_some() {
+            state.status.set(Some(StatusMessage::Error(
+                "Finish the current draft before deleting a rule".into(),
+            )));
+            return;
+        }
         // Operate on the sheet the list is showing, not the live selection (#18).
         let sheet = active_sheet.get_untracked();
         let result = try_mutate(model, EvaluationMode::Immediate, |m| {
@@ -267,13 +279,18 @@ pub fn CfRuleList() -> impl IntoView {
             }
         };
         let edit = CfRuleEditState {
+            owner: super::lifecycle::DraftOwner {
+                workbook: state.workbook_generation.get_value(),
+                structure: state.events.cf_structure_seq.get_value(),
+                sheet,
+            },
             source,
             sheet,
             index: Some(cf.index as u32),
             range: cf.range.clone(),
             rule,
         };
-        state.editing_cf_rule.set(Some(edit));
+        state.request_cf_exit(CfExit::Edit(Box::new(edit)));
     };
 
     let new_rule = move |_: web_sys::MouseEvent| {
@@ -287,6 +304,11 @@ pub fn CfRuleList() -> impl IntoView {
             }
         };
         let default = CfRuleEditState {
+            owner: super::lifecycle::DraftOwner {
+                workbook: state.workbook_generation.get_value(),
+                structure: state.events.cf_structure_seq.get_value(),
+                sheet: active_sheet.get_untracked(),
+            },
             source,
             sheet: active_sheet.get_untracked(),
             index: None,
@@ -299,19 +321,19 @@ pub fn CfRuleList() -> impl IntoView {
                 stop_if_true: false,
             },
         };
-        state.editing_cf_rule.set(Some(default));
+        state.request_cf_exit(CfExit::Edit(Box::new(default)));
     };
 
     view! {
         <div class="cfm-list">
             <div class="cfm-list-header">
                 <span class="cfm-list-title">"Rules"</span>
-                <button class="cfm-btn-new" on:click=new_rule>"+ New Rule"</button>
+                <button id="cf-new" class="cfm-btn-new" on:click=new_rule>"+ New Rule"</button>
             </div>
             <div class="cfm-list-body">
                 <For
                     each=move || rules.get()
-                    key=|cf: &ConditionalFormattingView| cf.priority
+                    key=move |cf: &ConditionalFormattingView| (state.events.metadata_seq.get_value(), cf.index)
                     children=move |cf: ConditionalFormattingView| {
                         let range = cf.range.clone();
                         let label = rule_label(&cf.cf_rule).to_string();
@@ -332,6 +354,8 @@ pub fn CfRuleList() -> impl IntoView {
                         view! {
                             <div
                                 class="cfm-list-item"
+                                id=format!("cf-rule-{}", cf.index)
+                                tabindex="0"
                                 on:click=move |_| {
                                     if let Some((_, rule)) = find_rule() {
                                         e(&rule);

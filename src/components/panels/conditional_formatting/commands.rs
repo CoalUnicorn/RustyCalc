@@ -50,6 +50,18 @@ impl SourceSnapshot {
         })
     }
 
+    pub(crate) fn check_source(
+        &self,
+        model: &UserModel<'_>,
+        index: Option<u32>,
+    ) -> Result<(), String> {
+        let current = Self::capture(model, self.sheet)?;
+        if index.is_some() && current != *self {
+            return Err("Conditional formatting rules changed. Discard this draft and choose the rule again.".into());
+        }
+        Ok(())
+    }
+
     /// Validate without entering the host mutation wrapper, which resumes
     /// evaluation even when its closure makes no change.
     pub(crate) fn prepare(

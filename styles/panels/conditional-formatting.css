@@ -210,3 +210,14 @@
     flex: 1;
     min-width: 0;
 }
+
+.cfm-exit, .cfm-conflict {
+    padding: 12px;
+    margin-bottom: 12px;
+    color: var(--text-primary, #1f2328);
+    background: var(--bg-secondary, #f6f8fa);
+    border: 1px solid var(--border-color, #d0d7de);
+    border-radius: 4px;
+}
+.cfm-exit button + button { margin-left: 8px; }
+.cfm-btn-save:disabled { opacity: 0.5; cursor: default; }

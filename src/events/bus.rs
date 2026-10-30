@@ -23,6 +23,9 @@ pub struct EventBus {
     /// that reuse targets. Non-reactive; the canvas reads it with
     /// `get_value` and compares it, so a value that does not move is free.
     pub metadata_seq: StoredValue<u64, LocalStorage>,
+    /// Advances synchronously before structure events are published. CF drafts
+    /// compare this value before Save, even if later navigation clears the batch.
+    pub cf_structure_seq: StoredValue<u64, LocalStorage>,
 }
 
 impl EventBus {
@@ -34,6 +37,7 @@ impl EventBus {
             structure: RwSignal::new(vec![]),
             theme: RwSignal::new(vec![]),
             metadata_seq: StoredValue::new_local(0),
+            cf_structure_seq: StoredValue::new_local(0),
         }
     }
 
@@ -47,6 +51,9 @@ impl EventBus {
     /// `update` is used (not `set`) so a repeated event on the same range still
     /// notifies — `set`'s `PartialEq` check would suppress it.
     pub fn emit_event(&self, event: SpreadsheetEvent) {
+        if matches!(event, SpreadsheetEvent::Structure(_)) {
+            self.bump_cf_structure_seq();
+        }
         // A navigation event cannot change a link or a merge list, so it does
         // not advance the metadata epoch. Everything else can.
         let touches_metadata = !matches!(event, SpreadsheetEvent::Navigation(_));
@@ -123,6 +130,11 @@ impl EventBus {
             .set_value(self.metadata_seq.get_value().wrapping_add(1));
     }
 
+    fn bump_cf_structure_seq(&self) {
+        self.cf_structure_seq
+            .update_value(|sequence| *sequence = sequence.wrapping_add(1));
+    }
+
     pub fn emit_events(&self, new_events: impl IntoIterator<Item = SpreadsheetEvent>) {
         self.publish(new_events);
     }
@@ -155,6 +167,10 @@ impl EventBus {
         // vectors are moved into their signals.
         let touches_metadata =
             !(content.is_empty() && format.is_empty() && structure.is_empty() && theme.is_empty());
+
+        if !structure.is_empty() {
+            self.bump_cf_structure_seq();
+        }
 
         // Replace all 5 signals so no stale events from the previous action remain.
         if content.is_empty() {
@@ -193,5 +209,62 @@ impl EventBus {
 impl Default for EventBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn navigation() -> SpreadsheetEvent {
+        SpreadsheetEvent::Navigation(NavigationEvent::ViewportScrolled {
+            sheet: 0,
+            top_row: 2,
+            left_col: 2,
+        })
+    }
+
+    #[test]
+    fn cf_structure_epoch_survives_replaced_event_batches() {
+        Owner::new().with(|| {
+            let bus = EventBus::new();
+            for expected in 1..=2 {
+                bus.emit_event(SpreadsheetEvent::Structure(StructureEvent::DocumentReset));
+                bus.emit_event(navigation());
+                assert!(bus.structure.get_untracked().is_empty());
+                assert_eq!(bus.cf_structure_seq.get_value(), expected);
+            }
+        });
+    }
+
+    #[test]
+    fn cf_structure_epoch_excludes_format_and_navigation() {
+        Owner::new().with(|| {
+            let bus = EventBus::new();
+            bus.emit_event(navigation());
+            bus.emit_event(SpreadsheetEvent::Format(
+                FormatEvent::ConditionalFormattingChanged { sheet: 0 },
+            ));
+            bus.emit_events([navigation()]);
+            bus.emit_events([SpreadsheetEvent::Format(
+                FormatEvent::ConditionalFormattingChanged { sheet: 0 },
+            )]);
+            assert_eq!(bus.cf_structure_seq.get_value(), 0);
+        });
+    }
+
+    #[test]
+    fn cf_structure_epoch_advances_once_per_structural_batch() {
+        Owner::new().with(|| {
+            let bus = EventBus::new();
+            bus.emit_events([
+                SpreadsheetEvent::Structure(StructureEvent::DocumentReset),
+                navigation(),
+                SpreadsheetEvent::Structure(StructureEvent::DocumentReset),
+            ]);
+            assert_eq!(bus.cf_structure_seq.get_value(), 1);
+            bus.emit_events([navigation()]);
+            assert_eq!(bus.cf_structure_seq.get_value(), 1);
+        });
     }
 }

@@ -22,7 +22,7 @@ use crate::input::formula::{analyze_formula, splice_ref, utf16_offset_to_byte};
 use crate::model::frontend_model::DefinedNameManager;
 use crate::model::style_types::HexColor;
 use crate::model::{EvaluationMode, SheetRoster, try_mutate};
-use crate::state::{ModelStore, RangeCaptureTarget, StatusMessage, WorkbookState};
+use crate::state::{CfExit, ModelStore, RangeCaptureTarget, StatusMessage, WorkbookState};
 
 /// Seed a UI color picker from a CF rule color, resolved against the
 /// workbook theme (`""` for `Color::None`). Saving writes back `Color::Rgb`,
@@ -458,11 +458,19 @@ pub fn CfRuleEditor() -> impl IntoView {
     // analyzes as NotFormula -> no refs, no error class.
     let analyzer_ctx = Memo::new(move |_| {
         let _ = state.events.content.get();
+        let _ = state.events.structure.get();
+        let edit = state.editing_cf_rule.get();
         model.with_value(|m| {
             (
                 m.get_sheet_names(),
                 m.get_defined_names(),
-                CellAddress::from_view(m),
+                CellAddress {
+                    sheet: edit
+                        .as_ref()
+                        .map_or_else(|| m.get_selected_sheet(), |e| e.sheet),
+                    row: 1,
+                    column: 1,
+                },
             )
         })
     });
@@ -498,11 +506,23 @@ pub fn CfRuleEditor() -> impl IntoView {
         cf_formula_prev_span.set(None);
     });
 
+    let can_capture = move || {
+        state.editing_cf_rule.get_untracked().is_some_and(|edit| {
+            edit.owner.can_capture(
+                state.workbook_generation.get_value(),
+                state.events.cf_structure_seq.get_value(),
+                model.with_value(|m| m.get_selected_sheet()),
+            )
+        })
+    };
     let cf_formula_armed = move || state.range_capture.get() == Some(RangeCaptureTarget::CfFormula);
     let toggle_formula_arm = move |_: web_sys::MouseEvent| {
         if state.range_capture.get_untracked() == Some(RangeCaptureTarget::CfFormula) {
             state.range_capture.set(None);
         } else {
+            if !can_capture() {
+                return;
+            }
             cf_formula_prev_span.set(None);
             state.range_capture.set(Some(RangeCaptureTarget::CfFormula));
         }
@@ -515,7 +535,9 @@ pub fn CfRuleEditor() -> impl IntoView {
         if state.range_capture.get_untracked() != Some(RangeCaptureTarget::CfFormula) {
             return;
         }
-        if state.editing_cf_rule.get_untracked().is_none() {
+        if !can_capture() {
+            state.range_capture.set(None);
+            cf_formula_prev_span.set(None);
             return;
         }
         // The grid selection as a relative A1 reference (e.g. "A1" / "A1:C10").
@@ -980,10 +1002,59 @@ pub fn CfRuleEditor() -> impl IntoView {
         }
     });
 
+    // Evaluate dirty state at the exit action, before reactive effects can lag behind input.
+    state.cf_dirty.set_value(Some(Callback::new(move |()| {
+        let Some(edit) = state.editing_cf_rule.get_untracked() else {
+            return false;
+        };
+        let (Ok(candidate), Some(loaded)) = (untrack(build_rule), baseline.get_untracked()) else {
+            return true;
+        };
+        range_text.get_untracked() != edit.range
+            || super::draft::patch(&edit.rule, &loaded, &candidate) != edit.rule
+    })));
+    on_cleanup(move || {
+        state.cf_dirty.set_value(None);
+        state.range_capture.set(None);
+    });
+
+    Effect::new(move |_| {
+        let _ = state.events.structure.get();
+        let _ = state.events.format.get();
+        let _ = state.events.navigation.get();
+        let _ = state.current_uuid.get();
+        let edit = state.editing_cf_rule.get();
+        let conflict = edit.as_ref().and_then(|edit| {
+            edit.owner
+                .validate(
+                    state.workbook_generation.get_value(),
+                    state.events.cf_structure_seq.get_value(),
+                )
+                .and_then(|()| model.with_value(|m| edit.source.check_source(m, edit.index)))
+                .err()
+        });
+        if conflict.is_some() || (edit.is_some() && !can_capture()) {
+            state.range_capture.set(None);
+        }
+        state.cf_conflict.set(conflict);
+    });
+    Effect::new(move |_| {
+        if state.range_capture.get() != Some(RangeCaptureTarget::CfFormula) {
+            cf_formula_prev_span.set(None);
+        }
+    });
+
     let save = move |_: web_sys::MouseEvent| {
         let Some(edit) = state.editing_cf_rule.get() else {
             return;
         };
+        if let Err(error) = edit.owner.validate(
+            state.workbook_generation.get_value(),
+            state.events.cf_structure_seq.get_value(),
+        ) {
+            state.cf_conflict.set(Some(error));
+            return;
+        }
         let candidate = match build_rule() {
             Ok(rule) => rule,
             Err(error) => {
@@ -1019,7 +1090,7 @@ pub fn CfRuleEditor() -> impl IntoView {
 
         match result {
             Ok(outcome) => {
-                state.editing_cf_rule.set(None);
+                state.finish_cf_exit(CfExit::Manager);
                 if outcome == super::commands::ApplyOutcome::Unchanged {
                     return;
                 }
@@ -1033,9 +1104,7 @@ pub fn CfRuleEditor() -> impl IntoView {
         }
     };
 
-    let cancel = move |_: web_sys::MouseEvent| {
-        state.editing_cf_rule.set(None);
-    };
+    let cancel = move |_: web_sys::MouseEvent| state.request_cf_exit(CfExit::Manager);
 
     let editing = move || state.editing_cf_rule.get().is_some();
 
@@ -1089,6 +1158,8 @@ pub fn CfRuleEditor() -> impl IntoView {
                         <label class="cfm-label">"Range"</label>
                         <RangePickerInput
                             value=range_text
+                            capture_allowed=Callback::new(move |()| can_capture())
+                            owner_sheet=Signal::derive(move || state.editing_cf_rule.get().map_or(u32::MAX, |e| e.sheet))
                             target=RangeCaptureTarget::CfRange
                             format=RangeFormat::SheetRelative
                             placeholder="e.g. A1:C10"
@@ -1134,6 +1205,7 @@ pub fn CfRuleEditor() -> impl IntoView {
                                     refs=formula_refs
                                     is_error=formula_is_error
                                     on_input=on_formula_input
+                                    on_cursor=Callback::new(move |position| formula_cursor.set(utf16_offset_to_byte(&formula_text.get_untracked(), position)))
                                     placeholder="e.g. 100 or =$B$1"
                                 />
                                 <button
@@ -1515,7 +1587,7 @@ pub fn CfRuleEditor() -> impl IntoView {
 
                     {/* Action buttons */}
                     <div class="cfm-editor-actions">
-                        <button class="cfm-btn-save" on:click=save>"Save"</button>
+                        <button disabled=move || state.cf_conflict.get().is_some() class="cfm-btn-save" on:click=save>"Save"</button>
                         <button class="cfm-btn-cancel" on:click=cancel>"Cancel"</button>
                     </div>
                 </div>
