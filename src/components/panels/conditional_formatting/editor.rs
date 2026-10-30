@@ -251,18 +251,6 @@ fn icon_to_str(icon: &Icon) -> &'static str {
     }
 }
 
-fn cfvo_from_ui(kind: &str, value: &str) -> Option<Cfvo> {
-    match kind {
-        "min" => Some(Cfvo::Min),
-        "max" => Some(Cfvo::Max),
-        "number" => Some(Cfvo::Number(value.trim().parse().unwrap_or(0.0))),
-        "percent" => Some(Cfvo::Percent(value.trim().parse().unwrap_or(0.0))),
-        "percentile" => Some(Cfvo::Percentile(value.trim().parse().unwrap_or(50.0))),
-        "formula" => Some(Cfvo::Formula(value.to_string())),
-        _ => None, // "auto"
-    }
-}
-
 fn cfvo_to_ui(cfvo: &Option<Cfvo>) -> (&'static str, String) {
     match cfvo {
         None => ("auto", String::new()),
@@ -578,6 +566,184 @@ pub fn CfRuleEditor() -> impl IntoView {
         stop_if_true.set(s);
     };
 
+    // Keep the loaded control projection separate from the complete source rule.
+    let baseline = RwSignal::new(None::<CfRuleInput>);
+    let build_rule = move || -> Result<CfRuleInput, String> {
+        let format = Dxf {
+            font: if bold.get() || !font_color.get().is_empty() {
+                let mut f = DxfFont::default();
+                if bold.get() {
+                    f.b = Some(true);
+                }
+                if !font_color.get().is_empty() {
+                    f.color = Color::from_rgb(&font_color.get()).unwrap_or(Color::None);
+                }
+                Some(f)
+            } else {
+                None
+            },
+            fill: if fill_color.get().is_empty() {
+                None
+            } else {
+                Some(Fill {
+                    color: Color::from_rgb(&fill_color.get()).unwrap_or(Color::None),
+                })
+            },
+            ..Default::default()
+        };
+
+        Ok(match selected_rule_type.get().as_str() {
+            "cell_is" => CfRuleInput::CellIs {
+                operator: operator_from_str(&selected_operator.get()),
+                formula: formula_text.get(),
+                formula2: if formula2_visible.get() {
+                    Some(formula2_text.get())
+                } else {
+                    None
+                },
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "formula" => CfRuleInput::Formula {
+                formula: formula_text.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "text" => CfRuleInput::Text {
+                operator: text_operator_from_str(&text_operator.get()),
+                value: text_value.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "color_scale" => CfRuleInput::ColorScale {
+                thresholds: vec![
+                    ColorScaleThreshold {
+                        cfvo: Cfvo::Min,
+                        color: Color::Rgb("#63be7b".into()),
+                    },
+                    ColorScaleThreshold {
+                        cfvo: Cfvo::Max,
+                        color: Color::Rgb("#f8696b".into()),
+                    },
+                ],
+            },
+            "duplicate" => CfRuleInput::DuplicateValues {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "blanks" => CfRuleInput::Blanks {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "unique" => CfRuleInput::UniqueValues {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "not_blanks" => CfRuleInput::NotBlanks {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "errors" => CfRuleInput::Errors {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "no_errors" => CfRuleInput::NoErrors {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "above_average" => CfRuleInput::AboveAverage {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "below_average" => CfRuleInput::BelowAverage {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "top10" => CfRuleInput::Top10 {
+                rank: rank_text
+                    .get()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0 && (!percent.get() || *n <= 100))
+                    .ok_or_else(|| "Enter a valid rank".to_string())?,
+                percent: percent.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "bottom10" => CfRuleInput::Bottom10 {
+                rank: rank_text
+                    .get()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0 && (!percent.get() || *n <= 100))
+                    .ok_or_else(|| "Enter a valid rank".to_string())?,
+                percent: percent.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "time_period" => CfRuleInput::TimePeriod {
+                time_period: period_from_str(&period.get()),
+                date1: None,
+                date2: None,
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "data_bar" => CfRuleInput::DataBar {
+                min: super::draft::threshold(&bar_min_kind.get(), &bar_min_value.get())?,
+                max: super::draft::threshold(&bar_max_kind.get(), &bar_max_value.get())?,
+                // Empty picker -> Color::None -> renderer's default bar colors.
+                positive_color: Color::from_rgb(&bar_pos_color.get()).unwrap_or(Color::None),
+                negative_color: Color::from_rgb(&bar_neg_color.get()).unwrap_or(Color::None),
+                is_gradient: bar_gradient.get(),
+                show_value: bar_show_value.get(),
+            },
+            "icon_set" => CfRuleInput::IconSet {
+                thresholds: icon_rows
+                    .get()
+                    .iter()
+                    .map(|r| {
+                        Ok(IconThreshold {
+                            icon: icon_from_str(&r.icon.get()),
+                            cfvo: super::draft::threshold(&r.kind.get(), &r.value.get())?
+                                .ok_or_else(|| "Choose an icon threshold".to_string())?,
+                            color: Color::from_rgb(&r.color.get()).unwrap_or(Color::None),
+                            is_strict: r.strict.get(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                show_value: icon_show_value.get(),
+            },
+            "icon_rating" => {
+                let max: usize = rating_max
+                    .get()
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=10).contains(n))
+                    .ok_or_else(|| "Enter an icon count from 1 to 10".to_string())?;
+                let stored = rating_thresholds.get();
+                // Keep the loaded thresholds while the count is unchanged;
+                // regenerate evenly spaced stops only when `max` moved.
+                let thresholds = if stored.len() == max {
+                    stored
+                } else {
+                    (0..max)
+                        .map(|i| (Cfvo::Percent(100.0 * i as f64 / max as f64), true))
+                        .collect()
+                };
+                CfRuleInput::IconRating {
+                    icon: icon_from_str(&rating_icon.get()),
+                    color: Color::from_rgb(&rating_color.get()).unwrap_or(Color::None),
+                    thresholds,
+                    show_value: icon_show_value.get(),
+                }
+            }
+            _ => return Err("Choose a supported rule type".into()),
+        })
+    };
+
     // When editing_cf_rule changes, populate the local signals.
     Effect::new(move |_| {
         if let Some(edit) = &state.editing_cf_rule.get() {
@@ -810,200 +976,53 @@ pub fn CfRuleEditor() -> impl IntoView {
                     icon_show_value.set(*show_value);
                 }
             }
+            baseline.set(untrack(|| build_rule().ok()));
         }
     });
-
-    // `None` for a rule-type key without a build arm — a state that only a
-    // RULE_TYPES/build mismatch can produce. Surfacing it beats the old
-    // fallback, which silently saved a blank CellIs over the user's rule.
-    let build_rule = move || -> Option<CfRuleInput> {
-        let format = Dxf {
-            font: if bold.get() || !font_color.get().is_empty() {
-                let mut f = DxfFont::default();
-                if bold.get() {
-                    f.b = Some(true);
-                }
-                if !font_color.get().is_empty() {
-                    f.color = Color::from_rgb(&font_color.get()).unwrap_or(Color::None);
-                }
-                Some(f)
-            } else {
-                None
-            },
-            fill: if fill_color.get().is_empty() {
-                None
-            } else {
-                Some(Fill {
-                    color: Color::from_rgb(&fill_color.get()).unwrap_or(Color::None),
-                })
-            },
-            ..Default::default()
-        };
-
-        Some(match selected_rule_type.get().as_str() {
-            "cell_is" => CfRuleInput::CellIs {
-                operator: operator_from_str(&selected_operator.get()),
-                formula: formula_text.get(),
-                formula2: if formula2_visible.get() {
-                    Some(formula2_text.get())
-                } else {
-                    None
-                },
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "formula" => CfRuleInput::Formula {
-                formula: formula_text.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "text" => CfRuleInput::Text {
-                operator: text_operator_from_str(&text_operator.get()),
-                value: text_value.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "color_scale" => CfRuleInput::ColorScale {
-                thresholds: vec![
-                    ColorScaleThreshold {
-                        cfvo: Cfvo::Min,
-                        color: Color::Rgb("#63be7b".into()),
-                    },
-                    ColorScaleThreshold {
-                        cfvo: Cfvo::Max,
-                        color: Color::Rgb("#f8696b".into()),
-                    },
-                ],
-            },
-            "duplicate" => CfRuleInput::DuplicateValues {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "blanks" => CfRuleInput::Blanks {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "unique" => CfRuleInput::UniqueValues {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "not_blanks" => CfRuleInput::NotBlanks {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "errors" => CfRuleInput::Errors {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "no_errors" => CfRuleInput::NoErrors {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "above_average" => CfRuleInput::AboveAverage {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "below_average" => CfRuleInput::BelowAverage {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "top10" => CfRuleInput::Top10 {
-                rank: rank_text.get().trim().parse().unwrap_or(10),
-                percent: percent.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "bottom10" => CfRuleInput::Bottom10 {
-                rank: rank_text.get().trim().parse().unwrap_or(10),
-                percent: percent.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "time_period" => CfRuleInput::TimePeriod {
-                time_period: period_from_str(&period.get()),
-                date1: None,
-                date2: None,
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "data_bar" => CfRuleInput::DataBar {
-                min: cfvo_from_ui(&bar_min_kind.get(), &bar_min_value.get()),
-                max: cfvo_from_ui(&bar_max_kind.get(), &bar_max_value.get()),
-                // Empty picker -> Color::None -> renderer's default bar colors.
-                positive_color: Color::from_rgb(&bar_pos_color.get()).unwrap_or(Color::None),
-                negative_color: Color::from_rgb(&bar_neg_color.get()).unwrap_or(Color::None),
-                is_gradient: bar_gradient.get(),
-                show_value: bar_show_value.get(),
-            },
-            "icon_set" => CfRuleInput::IconSet {
-                thresholds: icon_rows
-                    .get()
-                    .iter()
-                    .map(|r| IconThreshold {
-                        icon: icon_from_str(&r.icon.get()),
-                        cfvo: cfvo_from_ui(&r.kind.get(), &r.value.get())
-                            .unwrap_or(Cfvo::Percent(0.0)),
-                        color: Color::from_rgb(&r.color.get()).unwrap_or(Color::None),
-                        is_strict: r.strict.get(),
-                    })
-                    .collect(),
-                show_value: icon_show_value.get(),
-            },
-            "icon_rating" => {
-                let max: usize = rating_max.get().trim().parse().unwrap_or(5).clamp(1, 10);
-                let stored = rating_thresholds.get();
-                // Keep the loaded thresholds while the count is unchanged;
-                // regenerate evenly spaced stops only when `max` moved.
-                let thresholds = if stored.len() == max {
-                    stored
-                } else {
-                    (0..max)
-                        .map(|i| (Cfvo::Percent(100.0 * i as f64 / max as f64), true))
-                        .collect()
-                };
-                CfRuleInput::IconRating {
-                    icon: icon_from_str(&rating_icon.get()),
-                    color: Color::from_rgb(&rating_color.get()).unwrap_or(Color::None),
-                    thresholds,
-                    show_value: icon_show_value.get(),
-                }
-            }
-            _ => return None,
-        })
-    };
 
     let save = move |_: web_sys::MouseEvent| {
         let Some(edit) = state.editing_cf_rule.get() else {
             return;
         };
-        let Some(rule) = build_rule() else {
-            state.status.set(Some(StatusMessage::Error(format!(
-                "No rule builder for type \"{}\"",
-                selected_rule_type.get()
-            ))));
+        let candidate = match build_rule() {
+            Ok(rule) => rule,
+            Err(error) => {
+                state.status.set(Some(StatusMessage::Error(error)));
+                return;
+            }
+        };
+        let Some(loaded) = baseline.get_untracked() else {
+            state.status.set(Some(StatusMessage::Error(
+                "Reload this rule before saving".into(),
+            )));
             return;
         };
+        let rule = super::draft::patch(&edit.rule, &loaded, &candidate);
         let range = range_text.get();
-        if range.is_empty() {
-            return;
-        }
-
-        // Target the sheet pinned when the edit began, not the live selection:
-        // the CF drawer is non-modal, so the user may have switched sheets (#18).
         let sheet = edit.sheet;
-        let result = if let Some(index) = edit.index {
-            try_mutate(model, EvaluationMode::Immediate, |m| {
-                m.update_conditional_formatting(sheet, index, &range, rule)
-            })
-        } else {
-            try_mutate(model, EvaluationMode::Immediate, |m| {
-                m.add_conditional_formatting(sheet, &range, rule)
-            })
+        // Check no-op before the mutation wrapper, which otherwise evaluates.
+        let prepared = model.with_value(|m| edit.source.prepare(m, edit.index, &range, &rule));
+        let result = match prepared {
+            Ok(super::commands::ApplyOutcome::Unchanged) => {
+                Ok(super::commands::ApplyOutcome::Unchanged)
+            }
+            Ok(_) => {
+                let mut outcome = super::commands::ApplyOutcome::Unchanged;
+                try_mutate(model, EvaluationMode::Immediate, |m| {
+                    outcome = edit.source.apply(m, edit.index, &range, rule)?;
+                    Ok::<(), String>(())
+                })
+                .map(|()| outcome)
+            }
+            Err(error) => Err(error),
         };
 
         match result {
-            Ok(()) => {
+            Ok(outcome) => {
                 state.editing_cf_rule.set(None);
+                if outcome == super::commands::ApplyOutcome::Unchanged {
+                    return;
+                }
                 state.emit_event(SpreadsheetEvent::Format(
                     FormatEvent::ConditionalFormattingChanged { sheet },
                 ));

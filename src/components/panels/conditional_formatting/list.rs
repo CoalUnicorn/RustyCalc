@@ -48,7 +48,7 @@ fn rule_label(rule: &CfRule) -> &'static str {
 /// `get_dxf_for_conditional_formatting` and passes it in here — preserving the
 /// user's fill/font when re-opening a rule (the old branch dropped it with
 /// `Dxf::default()`).
-fn cf_rule_to_input(rule: &CfRule, format: Dxf) -> Option<CfRuleInput> {
+pub(super) fn cf_rule_to_input(rule: &CfRule, format: Dxf) -> Option<CfRuleInput> {
     Some(match rule {
         CfRule::ColorScale { thresholds } => CfRuleInput::ColorScale {
             thresholds: thresholds.clone(),
@@ -258,7 +258,16 @@ pub fn CfRuleList() -> impl IntoView {
             ))));
             return;
         };
+        let source = match model.with_value(|m| super::commands::SourceSnapshot::capture(m, sheet))
+        {
+            Ok(source) => source,
+            Err(error) => {
+                state.status.set(Some(StatusMessage::Error(error)));
+                return;
+            }
+        };
         let edit = CfRuleEditState {
+            source,
             sheet,
             index: Some(cf.index as u32),
             range: cf.range.clone(),
@@ -268,7 +277,17 @@ pub fn CfRuleList() -> impl IntoView {
     };
 
     let new_rule = move |_: web_sys::MouseEvent| {
+        let source = match model.with_value(|m| {
+            super::commands::SourceSnapshot::capture(m, active_sheet.get_untracked())
+        }) {
+            Ok(source) => source,
+            Err(error) => {
+                state.status.set(Some(StatusMessage::Error(error)));
+                return;
+            }
+        };
         let default = CfRuleEditState {
+            source,
             sheet: active_sheet.get_untracked(),
             index: None,
             range: String::new(),

@@ -13,8 +13,11 @@ use crate::components::ui::drawer::{Drawer, DrawerWidth};
 use crate::state::ActiveDrawer;
 use crate::state::WorkbookState;
 
+pub(crate) mod commands;
+mod draft;
 pub mod editor;
 pub mod list;
+mod ranges;
 
 use editor::CfRuleEditor;
 use list::CfRuleList;

@@ -6,6 +6,7 @@ use ironcalc_base::UserModel;
 use ironcalc_base::cf_types::CfRuleInput;
 use leptos::prelude::*;
 
+use crate::components::panels::conditional_formatting::commands::SourceSnapshot;
 use crate::coord::{CellAddress, RefNode, SheetRange};
 use crate::events::*;
 use crate::model::CssColor;
@@ -117,6 +118,7 @@ pub enum ActiveDrawer {
 /// `None` when no rule is being edited (initial state, or after Save/Cancel).
 #[derive(Debug, Clone)]
 pub struct CfRuleEditState {
+    pub(crate) source: SourceSnapshot,
     /// The sheet this rule belongs to, pinned when the edit begins. The CF
     /// drawer is non-modal, so without this Save would target whatever sheet is
     /// active at click time, not the one the rule was opened from (#18).
