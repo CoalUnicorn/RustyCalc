@@ -54,6 +54,7 @@ pub fn Drawer(
     #[prop(optional)]
     on_escape: Option<Callback<()>>,
     #[prop(default = DrawerWidth::Medium)] width: DrawerWidth,
+    #[prop(optional, into)] class: String,
     children: Children,
 ) -> impl IntoView {
     let close = move || on_close.run(());
@@ -74,7 +75,7 @@ pub fn Drawer(
 
     let on_close_btn = move |_: web_sys::MouseEvent| close();
 
-    let panel_class = format!("drawer {}", width.css_class());
+    let panel_class = format!("drawer {} {class}", width.css_class());
 
     view! {
         <div class=panel_class>

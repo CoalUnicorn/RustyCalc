@@ -377,18 +377,24 @@ pub fn CfRuleEditor() -> impl IntoView {
     // Icon-set rows need stable keys across add/remove, so each allocation
     // takes a fresh id from this counter.
     let icon_row_seq = StoredValue::new(0usize);
+    let editor_owner = StoredValue::new_local(
+        Owner::current().expect("The conditional formatting editor has a reactive owner"),
+    );
     let alloc_icon_row =
         move |icon: &str, kind: &str, value: &str, color: &str, strict: bool| -> IconRow {
             let id = icon_row_seq.get_value();
             icon_row_seq.set_value(id + 1);
-            IconRow {
-                id,
-                icon: RwSignal::new(icon.to_string()),
-                kind: RwSignal::new(kind.to_string()),
-                value: RwSignal::new(value.to_string()),
-                color: RwSignal::new(color.to_string()),
-                strict: RwSignal::new(strict),
-            }
+            // The outgoing form can still read these fields when the load effect reruns.
+            editor_owner.with_value(|owner| {
+                owner.with(|| IconRow {
+                    id,
+                    icon: RwSignal::new(icon.to_string()),
+                    kind: RwSignal::new(kind.to_string()),
+                    value: RwSignal::new(value.to_string()),
+                    color: RwSignal::new(color.to_string()),
+                    strict: RwSignal::new(strict),
+                })
+            })
         };
     // Excel's default 3-arrow set, lowest bucket first.
     let icon_rows = RwSignal::new(vec![
@@ -1109,7 +1115,7 @@ pub fn CfRuleEditor() -> impl IntoView {
     let editing = move || state.editing_cf_rule.get().is_some();
 
     view! {
-        <div class="cfm-editor">
+        <div class="cfm-editor" style:display=move || if editing() { "flex" } else { "none" }>
             <Show
                 when=editing
                 fallback=move || view! {
@@ -1119,6 +1125,11 @@ pub fn CfRuleEditor() -> impl IntoView {
                 }
             >
                 <div class="cfm-editor-form">
+                    <div class="cfm-editor-header">
+                        <button id="cf-editor-back" class="cfm-btn-cancel" on:click=cancel>"Back to rules"</button>
+                        <span>{move || state.editing_cf_rule.get().map(|edit| if edit.index.is_some() { "Edit rule" } else { "New rule" })}</span>
+                    </div>
+                    <div class="cfm-editor-fields">
                     {/* Rule type selector */}
                     <div class="cfm-field">
                         <label class="cfm-label">"Rule Type"</label>
@@ -1585,7 +1596,8 @@ pub fn CfRuleEditor() -> impl IntoView {
                         </div>
                     </Show>
 
-                    {/* Action buttons */}
+                    </div>
+                    {/* Action buttons remain outside the scrolling fields. */}
                     <div class="cfm-editor-actions">
                         <button disabled=move || state.cf_conflict.get().is_some() class="cfm-btn-save" on:click=save>"Save"</button>
                         <button class="cfm-btn-cancel" on:click=cancel>"Cancel"</button>

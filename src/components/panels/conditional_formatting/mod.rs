@@ -1,8 +1,6 @@
 //! "Conditional Formatting" right-drawer panel.
 //!
-//! Layout: rule list on the left, rule editor on the right. Selecting a row
-//! populates the editor; the editor's Save / Delete / New buttons drive the
-//! CRUD methods on `ironcalc_base::UserModel`.
+//! The manager and editor share one drawer. Hidden manager state survives edits.
 //!
 //! Mounts only while [`WorkbookState::active_drawer`] is
 //! `Some(ActiveDrawer::ConditionalFormatting)`.
@@ -18,6 +16,7 @@ mod draft;
 pub mod editor;
 pub(crate) mod lifecycle;
 pub mod list;
+mod presentation;
 mod ranges;
 
 use editor::CfRuleEditor;
@@ -47,7 +46,7 @@ pub fn ConditionalFormattingDialog() -> impl IntoView {
 
     view! {
         <Show when=move || matches!(state.active_drawer.get(), Some(ActiveDrawer::ConditionalFormatting))>
-            <Drawer title="Conditional Formatting" on_close=close on_escape=escape width=DrawerWidth::Large>
+            <Drawer title="Conditional Formatting" on_close=close on_escape=escape width=DrawerWidth::Large class="cf-drawer">
                 <Show when=move || state.cf_exit.get().is_some()>
                     <div class="cfm-exit" role="alertdialog" aria-label="Discard changes?">
                         <p>"Discard changes?"</p>
