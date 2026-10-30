@@ -353,3 +353,8 @@
 @media (prefers-reduced-motion: reduce) { .cf-drawer, .cf-drawer .rp-arm-active { animation: none; } }
 .cf-drawer .cfm-covered .cfm-coverage { font-weight: 700; }
 .cf-drawer .cfm-item-edit { font-weight: 600; }
+
+.cfm-area-labels { display: flex; flex-wrap: wrap; gap: 6px; }
+.cfm-area-label { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border: 1px solid var(--cf-area-color); border-radius: 3px; background: var(--cf-area-tint); color: var(--text-primary, #1f2328); font-size: 11px; overflow-wrap: anywhere; }
+.cfm-area-swatch { flex: 0 0 8px; width: 8px; height: 8px; background: var(--cf-area-color); border-radius: 2px; }
+.cfm-range-error { margin: 0; color: var(--danger, #cf222e); font-size: 12px; }

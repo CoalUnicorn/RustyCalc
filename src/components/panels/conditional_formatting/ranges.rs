@@ -6,7 +6,7 @@ use crate::coord::{CellArea, LAST_COLUMN, LAST_ROW};
 
 /// Unlike the engine's sqref parser, this rejects the entire input when any
 /// area fails. A partially valid input must not silently omit user data.
-pub(super) fn parse_ranges(text: &str) -> Result<Vec<CellArea>, String> {
+pub(crate) fn parse_ranges(text: &str) -> Result<Vec<CellArea>, String> {
     let areas: Vec<CellArea> = text
         .split_whitespace()
         .map(|area| parse_area(area).ok_or_else(|| format!("Invalid apply-to area: {area}")))

@@ -247,7 +247,7 @@ pub(super) fn description(rule: &CfRule) -> String {
                 .map(|stop| format!(
                     "{} {} {}",
                     icon_symbol(&stop.icon),
-                    if stop.is_strict { ">" } else { "≥" },
+                    if stop.is_strict { "≥" } else { ">" },
                     threshold(&stop.cfvo)
                 ))
                 .collect::<Vec<_>>()
@@ -262,7 +262,7 @@ pub(super) fn description(rule: &CfRule) -> String {
                 .iter()
                 .map(|(value, strict)| format!(
                     "{} {}",
-                    if *strict { ">" } else { "≥" },
+                    if *strict { "≥" } else { ">" },
                     threshold(value)
                 ))
                 .collect::<Vec<_>>()
@@ -389,7 +389,7 @@ fn sample(rule: &CfRule, format: Option<&Dxf>, resolve: impl Fn(&Color) -> Strin
             thresholds,
             ..
         } => FormatSample::Icons(vec![(
-            icon_symbol(icon).repeat(thresholds.len().saturating_add(1).min(5)),
+            icon_symbol(icon).repeat(thresholds.len().min(5)),
             color(value),
         )]),
         _ => {
@@ -429,6 +429,71 @@ fn sample(rule: &CfRule, format: Option<&Dxf>, resolve: impl Fn(&Color) -> Strin
 mod tests {
     use super::*;
     use crate::coord::{LAST_COLUMN, LAST_ROW};
+
+    #[test]
+    fn rating_summary_uses_engine_inclusive_flags_and_count() {
+        // The pinned engine treats true as inclusive, despite the field name.
+        let rule = CfRule::IconRating {
+            icon: Icon::Star,
+            color: Color::None,
+            thresholds: vec![(Cfvo::Number(10.0), true), (Cfvo::Number(20.0), false)],
+            show_value: true,
+        };
+        assert_eq!(description(&rule), "★ rating: ≥ 10; > 20");
+        assert_eq!(
+            sample(&rule, None, |_| String::new()),
+            FormatSample::Icons(vec![("★★".into(), "transparent".into())])
+        );
+    }
+
+    #[test]
+    fn imported_manager_preserves_every_rule_and_workbook_bytes() -> Result<(), String> {
+        let workbook = ironcalc::import::load_from_xlsx_bytes(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/IronCalc/xlsx/tests/conditional_formatting/cf_tests.xlsx"
+            )),
+            "CF fixture",
+            "en",
+            "UTC",
+        )
+        .map_err(|error| error.to_string())?;
+        let model = UserModel::from_model(ironcalc_base::Model::from_workbook(workbook, "en")?);
+        let before = model.to_bytes();
+        let stored = model.get_conditional_formatting_list(0)?;
+        let data = ManagerRules::read(
+            &model,
+            DraftOwner {
+                workbook: 0,
+                structure: 0,
+                sheet: 0,
+            },
+        )?;
+        assert_eq!(data.rows.len(), 18);
+        assert_eq!(
+            data.rows
+                .iter()
+                .map(|row| row.view.clone())
+                .collect::<Vec<_>>(),
+            stored
+        );
+        assert!(data.rows.iter().all(|row| !row.description.is_empty()));
+        assert_eq!(model.to_bytes(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn manager_read_failure_is_distinct_from_an_empty_sheet() -> Result<(), String> {
+        let model = UserModel::new_empty("CF", "en", "UTC", "en")?;
+        let owner = DraftOwner {
+            workbook: 0,
+            structure: 0,
+            sheet: 0,
+        };
+        assert!(ManagerRules::read(&model, owner)?.rows.is_empty());
+        assert!(ManagerRules::read(&model, DraftOwner { sheet: 9, ..owner }).is_err());
+        Ok(())
+    }
 
     #[test]
     fn coverage_uses_all_areas_and_inclusive_bounds() {

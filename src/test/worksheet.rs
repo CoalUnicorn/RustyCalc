@@ -268,3 +268,181 @@ async fn worksheet_refreshes_selection_after_hiding_a_sheet() {
         Some(iron_canvas_core::CellCoord { row: 5, col: 2 })
     );
 }
+
+#[wasm_bindgen_test]
+async fn cf_marks_preserve_revision_selection_and_content_event_reuse() {
+    use crate::components::panels::conditional_formatting::{
+        commands::SourceSnapshot, inspection::CfInspection, lifecycle::DraftOwner,
+        ranges::parse_ranges,
+    };
+    use crate::state::{ActiveDrawer, RangeCaptureTarget};
+    use ironcalc_base::{cf_types::CfRuleInput, types::Dxf};
+    let mut model = empty_model();
+    model
+        .add_conditional_formatting(
+            0,
+            "A1:B3 D4:E6",
+            CfRuleInput::Blanks {
+                format: Dxf::default(),
+                stop_if_true: false,
+            },
+        )
+        .expect("add two-area CF rule");
+    let fixture = mount_worksheet(model);
+    wait_for_frame(&fixture, 0, 0).await;
+    fixture.state.emit_event(SpreadsheetEvent::Format(
+        FormatEvent::ConditionalFormattingChanged { sheet: 0 },
+    ));
+    let previous = fixture.state.committed_frame.get_untracked();
+    wait_for_commit(&fixture, previous).await;
+    let revision = fixture.state.render_revision.get_untracked();
+    let before = fixture.model.with_value(|model| model.to_bytes());
+    let owner = DraftOwner {
+        workbook: 0,
+        structure: fixture.state.events.cf_structure_seq.get_value(),
+        sheet: 0,
+    };
+    let inspection = CfInspection {
+        owner,
+        source: fixture
+            .model
+            .with_value(|model| SourceSnapshot::capture(model, 0))
+            .expect("source rules"),
+        index: 0,
+        areas: parse_ranges("A1:B3 D4:E6").expect("two valid areas"),
+    };
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture
+        .state
+        .active_drawer
+        .set(Some(ActiveDrawer::ConditionalFormatting));
+    fixture.state.cf_inspection.set(Some(inspection));
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 2);
+    assert_eq!(
+        fixture.state.render_revision.get_untracked(),
+        revision,
+        "marks cannot replay the pending format event"
+    );
+    assert_eq!(fixture.model.with_value(|model| model.to_bytes()), before);
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture
+        .state
+        .range_capture
+        .set(Some(RangeCaptureTarget::CfRange));
+    wait_for_commit(&fixture, previous).await;
+    assert!(
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .range_marks
+            .is_empty()
+    );
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture.state.range_capture.set(None);
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 2);
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture.state.active_drawer.set(None);
+    wait_for_commit(&fixture, previous).await;
+    assert!(
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .range_marks
+            .is_empty()
+    );
+    assert_eq!(fixture.state.render_revision.get_untracked(), revision);
+}
+
+#[wasm_bindgen_test]
+async fn cf_invalid_draft_and_replacement_clear_marks_without_losing_saved_inspection() {
+    use crate::components::panels::conditional_formatting::{
+        commands::SourceSnapshot,
+        inspection::{CfInspection, draft_projection},
+        lifecycle::DraftOwner,
+        ranges::parse_ranges,
+    };
+    use crate::state::{ActiveDrawer, CfExit, CfRuleEditState};
+    use ironcalc_base::{cf_types::CfRuleInput, types::Dxf};
+    let rule = CfRuleInput::Blanks {
+        format: Dxf::default(),
+        stop_if_true: false,
+    };
+    let mut model = empty_model();
+    model
+        .add_conditional_formatting(0, "A1:B3 D4:E6", rule.clone())
+        .expect("add CF rule");
+    let fixture = mount_worksheet(model);
+    wait_for_frame(&fixture, 0, 0).await;
+    let owner = DraftOwner {
+        workbook: 0,
+        structure: 0,
+        sheet: 0,
+    };
+    let source = fixture
+        .model
+        .with_value(|model| SourceSnapshot::capture(model, 0))
+        .expect("source");
+    fixture
+        .state
+        .active_drawer
+        .set(Some(ActiveDrawer::ConditionalFormatting));
+    fixture.state.cf_inspection.set(Some(CfInspection {
+        owner,
+        source: source.clone(),
+        index: 0,
+        areas: parse_ranges("A1:B3 D4:E6").expect("areas"),
+    }));
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture.state.editing_cf_rule.set(Some(CfRuleEditState {
+        owner,
+        source,
+        sheet: 0,
+        index: Some(0),
+        range: "A1:B3 D4:E6".into(),
+        rule,
+    }));
+    fixture
+        .state
+        .cf_draft_inspection
+        .set(Some(draft_projection(owner, "F2:H4")));
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 1);
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture
+        .state
+        .cf_draft_inspection
+        .set(Some(draft_projection(owner, "F2:H4 INVALID")));
+    wait_for_commit(&fixture, previous).await;
+    assert!(
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .range_marks
+            .is_empty()
+    );
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture.state.finish_cf_exit(CfExit::Manager);
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 2);
+    let previous = fixture.state.committed_frame.get_untracked();
+    fixture.state.advance_workbook_generation();
+    fixture.state.reset_view_state();
+    fixture
+        .state
+        .emit_event(SpreadsheetEvent::Structure(StructureEvent::DocumentReset));
+    wait_for_commit(&fixture, previous).await;
+    assert!(fixture.state.cf_inspection.get_untracked().is_none());
+    assert!(
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .range_marks
+            .is_empty()
+    );
+}

@@ -1022,6 +1022,15 @@ pub fn CfRuleEditor() -> impl IntoView {
     on_cleanup(move || {
         state.cf_dirty.set_value(None);
         state.range_capture.set(None);
+        state.cf_draft_inspection.set(None);
+    });
+
+    Effect::new(move |_| {
+        let edit = state.editing_cf_rule.get();
+        let range = range_text.get();
+        state
+            .cf_draft_inspection
+            .set(edit.map(|edit| super::inspection::draft_projection(edit.owner, &range)));
     });
 
     Effect::new(move |_| {
@@ -1175,6 +1184,10 @@ pub fn CfRuleEditor() -> impl IntoView {
                             format=RangeFormat::SheetRelative
                             placeholder="e.g. A1:C10"
                         />
+                        <super::inspection::CfAreaLabels text=Signal::derive(move || range_text.get()) />
+                        <Show when=move || state.cf_draft_inspection.get().is_some_and(|draft| draft.areas.is_err())>
+                            <p class="cfm-range-error" role="status">{move || state.cf_draft_inspection.get().and_then(|draft| draft.areas.err())}</p>
+                        </Show>
                         <Show when=move || {
                             state.range_capture.get() == Some(RangeCaptureTarget::CfRange)
                         }>

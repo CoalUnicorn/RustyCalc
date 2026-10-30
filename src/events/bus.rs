@@ -26,6 +26,8 @@ pub struct EventBus {
     /// Advances synchronously before structure events are published. CF drafts
     /// compare this value before Save, even if later navigation clears the batch.
     pub cf_structure_seq: StoredValue<u64, LocalStorage>,
+    /// Content changes survive event-batch replacement. Overlay changes do not advance it.
+    pub content_seq: StoredValue<u64, LocalStorage>,
 }
 
 impl EventBus {
@@ -38,6 +40,7 @@ impl EventBus {
             theme: RwSignal::new(vec![]),
             metadata_seq: StoredValue::new_local(0),
             cf_structure_seq: StoredValue::new_local(0),
+            content_seq: StoredValue::new_local(0),
         }
     }
 
@@ -51,6 +54,15 @@ impl EventBus {
     /// `update` is used (not `set`) so a repeated event on the same range still
     /// notifies — `set`'s `PartialEq` check would suppress it.
     pub fn emit_event(&self, event: SpreadsheetEvent) {
+        if matches!(
+            event,
+            SpreadsheetEvent::Content(_)
+                | SpreadsheetEvent::Format(_)
+                | SpreadsheetEvent::Structure(_)
+        ) {
+            self.content_seq
+                .update_value(|sequence| *sequence = sequence.wrapping_add(1));
+        }
         if matches!(event, SpreadsheetEvent::Structure(_)) {
             self.bump_cf_structure_seq();
         }
@@ -171,6 +183,10 @@ impl EventBus {
         if !structure.is_empty() {
             self.bump_cf_structure_seq();
         }
+        if !(content.is_empty() && format.is_empty() && structure.is_empty()) {
+            self.content_seq
+                .update_value(|sequence| *sequence = sequence.wrapping_add(1));
+        }
 
         // Replace all 5 signals so no stale events from the previous action remain.
         if content.is_empty() {
@@ -222,6 +238,27 @@ mod tests {
             top_row: 2,
             left_col: 2,
         })
+    }
+
+    #[test]
+    fn content_sequence_survives_navigation_without_counting_overlay_inputs() {
+        Owner::new().with(|| {
+            let bus = EventBus::new();
+            bus.emit_event(SpreadsheetEvent::Format(
+                FormatEvent::ConditionalFormattingChanged { sheet: 0 },
+            ));
+            assert_eq!(bus.content_seq.get_value(), 1);
+            bus.emit_event(navigation());
+            assert!(bus.format.get_untracked().is_empty());
+            assert_eq!(bus.content_seq.get_value(), 1);
+            bus.emit_events([
+                SpreadsheetEvent::Structure(StructureEvent::DocumentReset),
+                navigation(),
+            ]);
+            assert_eq!(bus.content_seq.get_value(), 2);
+            bus.emit_events([navigation()]);
+            assert_eq!(bus.content_seq.get_value(), 2);
+        });
     }
 
     #[test]

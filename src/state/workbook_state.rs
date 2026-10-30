@@ -85,6 +85,11 @@ pub struct WorkbookState {
     pub(crate) cf_exit: Split<Option<CfExit>>,
     pub(crate) cf_conflict: Split<Option<String>>,
     pub(crate) cf_dirty: StoredValue<Option<Callback<(), bool>>, LocalStorage>,
+    pub(crate) cf_inspection:
+        Split<Option<crate::components::panels::conditional_formatting::inspection::CfInspection>>,
+    pub(crate) cf_draft_inspection: Split<
+        Option<crate::components::panels::conditional_formatting::inspection::CfDraftInspection>,
+    >,
     /// Which drawer range field (if any) is currently "armed" to capture the
     /// grid selection. `None` means no field is listening. While `Some`, an
     /// `Effect` in the `RangePickerInput` mirrors every selection change into
@@ -175,6 +180,8 @@ impl WorkbookState {
             cf_exit: Split::new(None),
             cf_conflict: Split::new(None),
             cf_dirty: StoredValue::new_local(None),
+            cf_inspection: Split::new(None),
+            cf_draft_inspection: Split::new(None),
             range_capture: Split::new(None),
         }
     }
@@ -205,6 +212,8 @@ impl WorkbookState {
                 }
             }
             CfExit::Drawer(destination) => {
+                self.cf_inspection.set(None);
+                self.cf_draft_inspection.set(None);
                 self.editing_cf_rule.set(None);
                 self.active_drawer.set(destination);
                 Self::focus_cf_element(if destination == Some(ActiveDrawer::NamedRanges) {
@@ -260,6 +269,8 @@ impl WorkbookState {
         self.cf_exit.set(None);
         self.cf_conflict.set(None);
         self.range_capture.set(None);
+        self.cf_inspection.set(None);
+        self.cf_draft_inspection.set(None);
     }
 
     /// Active point-mode reference as a `RefNode`, or a 1x1 reference at the

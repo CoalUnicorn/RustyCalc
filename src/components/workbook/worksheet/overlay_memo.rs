@@ -16,8 +16,10 @@ use iron_canvas::{FormulaOverlay, OverlayState};
 use iron_canvas_core::CellCoord;
 use leptos::prelude::*;
 
+use crate::components::panels::conditional_formatting::{inspection, ranges::parse_ranges};
 use crate::coord::CellArea;
 use crate::input::mouse::{preview_fill_extension, resolved_fill_target};
+use crate::state::ActiveDrawer;
 use crate::state::{DragState, ModelStore, WorkbookState};
 
 pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<OverlayState> {
@@ -28,6 +30,7 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
         // Sheet hide/delete can change the selected view without a navigation
         // event. Model replacement also needs a fresh selection snapshot.
         let _ = state.events.structure.get();
+        let _ = state.events.format.get();
         let _ = state.current_uuid.get();
 
         let mut overlays = OverlayState::default();
@@ -44,6 +47,35 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
             row: view.row,
             col: view.column,
         });
+
+        let saved = state.cf_inspection.get();
+        let draft = state.cf_draft_inspection.get();
+        let edit = state.editing_cf_rule.get();
+        if state.active_drawer.get() == Some(ActiveDrawer::ConditionalFormatting)
+            && state.range_capture.get().is_none()
+            && state.cf_conflict.get().is_none()
+        {
+            let workbook = state.workbook_generation.get_value();
+            let structure = state.events.cf_structure_seq.get_value();
+            if let Some(edit) = edit {
+                let valid = edit.owner.validate(workbook, structure).is_ok()
+                    && model
+                        .with_value(|model| edit.source.check_source(model, edit.index))
+                        .is_ok();
+                if valid {
+                    let areas = draft
+                        .filter(|draft| draft.owner == edit.owner)
+                        .map_or_else(|| parse_ranges(&edit.range), |draft| draft.areas);
+                    if let Ok(areas) = areas {
+                        overlays.range_marks = inspection::marks(edit.owner, &areas);
+                    }
+                }
+            } else if let Some(saved) = saved
+                && model.with_value(|model| saved.validate(model, workbook, structure))
+            {
+                overlays.range_marks = inspection::marks(saved.owner, &saved.areas);
+            }
+        }
 
         // Reading editing_cell here subscribes the memo to it. Since the
         // formula analysis derives PartialEq, the memo's PartialEq gate

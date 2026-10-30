@@ -12,8 +12,8 @@
 //! 16 ms frame coalesce into one draw call.
 //!
 //! Per-category subscription: reads directly from EventBus signals.
-//! Each category signal is replaced (not appended) on every emit, so
-//! reading any non-empty signal means a new action just happened. The
+//! Each category signal is replaced on every emit. The content sequence
+//! prevents overlay changes from replaying a previous content event. The
 //! Effect returns the current overlay state so the next run can detect
 //! overlay-only changes (autofill preview, point-mode range) without a
 //! synthetic content event to force the redraw.
@@ -29,18 +29,24 @@ pub(super) fn install_subscribe_effect(
     reactive_overlay: Memo<OverlayState>,
     poke: impl Fn() + Clone + 'static,
 ) {
-    Effect::new(move |prev: Option<OverlayState>| {
+    Effect::new(move |prev: Option<(OverlayState, u64)>| {
         let has_content = !state.events.content.get().is_empty();
         let has_structure = !state.events.structure.get().is_empty();
         let has_format = !state.events.format.get().is_empty();
         let has_nav = !state.events.navigation.get().is_empty();
         let has_theme = !state.events.theme.get().is_empty();
         let overlay = reactive_overlay.get();
+        let content_seq = state.events.content_seq.get_value();
+        let content_changed = prev
+            .as_ref()
+            .is_some_and(|(_, sequence)| *sequence != content_seq);
         // The first run must publish the initial overlay (selection, active
         // cell) even though no event has fired yet, so the very first frame
         // shows the current selection rather than an empty one.
         let first = prev.is_none();
-        let overlay_changed = prev.as_ref().is_some_and(|previous| previous != &overlay);
+        let overlay_changed = prev
+            .as_ref()
+            .is_some_and(|(previous, _)| previous != &overlay);
 
         if !(first
             || has_content
@@ -48,9 +54,10 @@ pub(super) fn install_subscribe_effect(
             || has_format
             || has_nav
             || has_theme
+            || content_changed
             || overlay_changed)
         {
-            return overlay;
+            return (overlay, content_seq);
         }
         if has_theme {
             theme_dirty.set_value(true);
@@ -64,13 +71,13 @@ pub(super) fn install_subscribe_effect(
         // theme. Matches the legacy dirty routing (content = row damage,
         // structure/format = full repaint, nav = overlay-only).
         state.overlays.set(overlay.clone());
-        if has_content || has_structure || has_format {
+        if content_changed {
             state
                 .render_revision
                 .update(|revision| *revision = revision.wrapping_add(1));
         }
         poke();
 
-        overlay
+        (overlay, content_seq)
     });
 }

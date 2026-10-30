@@ -178,7 +178,12 @@ pub fn CfRuleList() -> impl IntoView {
     let model = expect_context::<ModelStore>();
     let query = RwSignal::new(String::new());
     let selection_only = RwSignal::new(false);
-    let inspected = RwSignal::new(None::<usize>);
+    let inspected = Signal::derive(move || {
+        state
+            .cf_inspection
+            .get()
+            .map(|inspection| inspection.index as usize)
+    });
     let scroll = RwSignal::new(0);
     let list_ref = NodeRef::<leptos::html::Div>::new();
     let selection = Memo::new(move |_| {
@@ -214,9 +219,16 @@ pub fn CfRuleList() -> impl IntoView {
     });
     // A changed source can reuse storage indices. Do not keep an uncertain inspection.
     Effect::new(move |_| {
-        let _ = data.get();
-        inspected.set(None);
+        let data = data.get();
+        if let Some(inspection) = state.cf_inspection.get_untracked()
+            && !data.as_ref().is_ok_and(|data| {
+                data.owner == inspection.owner && data.source == inspection.source
+            })
+        {
+            state.cf_inspection.set(None);
+        }
     });
+    on_cleanup(move || state.cf_inspection.set(None));
     Effect::new(move |_| {
         if state.editing_cf_rule.get().is_none() {
             let position = scroll.get_untracked();
@@ -279,7 +291,7 @@ pub fn CfRuleList() -> impl IntoView {
                     sheet: data.owner.sheet,
                 },
             ));
-            inspected.set(None);
+            state.cf_inspection.set(None);
             WorkbookState::focus_cf_element("cf-new");
             Ok(())
         });
@@ -294,6 +306,16 @@ pub fn CfRuleList() -> impl IntoView {
                 .iter()
                 .find(|row| row.view.index == index)
                 .ok_or("The rule no longer exists")?;
+            if let Ok(areas) = &row.areas {
+                state
+                    .cf_inspection
+                    .set(Some(super::inspection::CfInspection {
+                        owner: data.owner,
+                        source: data.source.clone(),
+                        index: index as u32,
+                        areas: areas.clone(),
+                    }));
+            }
             let format = model
                 .with_value(|model| {
                     model.get_dxf_for_conditional_formatting(data.owner.sheet, index as u32)
@@ -314,6 +336,29 @@ pub fn CfRuleList() -> impl IntoView {
             Ok(())
         });
         if let Err(error) = result {
+            state.status.set(Some(StatusMessage::Error(error)));
+        }
+    };
+    let inspect_rule = move |index: usize| {
+        let result = checked_data(index).and_then(|data| {
+            let row = data
+                .rows
+                .iter()
+                .find(|row| row.view.index == index)
+                .ok_or("The rule no longer exists")?;
+            let areas = row.areas.clone()?;
+            state
+                .cf_inspection
+                .set(Some(super::inspection::CfInspection {
+                    owner: data.owner,
+                    source: data.source,
+                    index: index as u32,
+                    areas,
+                }));
+            Ok(())
+        });
+        if let Err(error) = result {
+            state.cf_inspection.set(None);
             state.status.set(Some(StatusMessage::Error(error)));
         }
     };
@@ -392,6 +437,7 @@ pub fn CfRuleList() -> impl IntoView {
                         let covered = Memo::new(move |_| areas.as_ref().is_ok_and(|areas| super::presentation::covers(areas, selection.get().area)));
                         let coverage_error = row.areas.as_ref().err().map(|error| format!("Coverage unavailable: {error}"));
                         let readonly = !row.editable;
+                        let area_text = row.view.range.clone();
                         let sample = match row.sample {
                             FormatSample::Text { style } => view! { <span class="cfm-sample" style=style title="Illustrative format sample: Aa 123">"Aa 123"</span> }.into_any(),
                             FormatSample::Scale { style } => view! { <span class="cfm-sample cfm-sample-scale" style=style title="Illustrative scale, low to high" aria-label="Color scale sample"></span> }.into_any(),
@@ -400,10 +446,11 @@ pub fn CfRuleList() -> impl IntoView {
                         };
                         view! {
                             <article class="cfm-list-item" class:cfm-inspected=selected class:cfm-covered=move || covered.get()>
-                                <button id=format!("cf-rule-{index}") class="cfm-rule-select" aria-pressed=move || selected().to_string() on:click=move |_| inspected.set(Some(index))>
+                                <button id=format!("cf-rule-{index}") class="cfm-rule-select" aria-pressed=move || selected().to_string() on:click=move |_| inspect_rule(index)>
                                     <span class="cfm-rule-position">{format!("Rule {} · Priority {}", row.position, row.view.priority)}</span>
                                     <span class="cfm-item-label">{row.description}</span>
                                     <span class="cfm-item-range">{row.view.range}</span>
+                                    <super::inspection::CfAreaLabels text=Signal::derive(move || area_text.clone()) />
                                     <span class="cfm-coverage" style:visibility=move || if covered.get() { "visible" } else { "hidden" }>"Covers selection"</span>
                                 </button>
                                 <div class="cfm-rule-details">

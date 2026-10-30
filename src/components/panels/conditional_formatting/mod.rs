@@ -14,10 +14,11 @@ use crate::state::{ActiveDrawer, CfExit};
 pub(crate) mod commands;
 mod draft;
 pub mod editor;
+pub(crate) mod inspection;
 pub(crate) mod lifecycle;
 pub mod list;
 mod presentation;
-mod ranges;
+pub(crate) mod ranges;
 
 use editor::CfRuleEditor;
 use list::CfRuleList;
