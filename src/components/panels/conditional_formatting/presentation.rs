@@ -304,7 +304,7 @@ fn flags(rule: &CfRule) -> Vec<String> {
     }
 }
 
-fn icon_symbol(icon: &Icon) -> &'static str {
+pub(super) fn icon_symbol(icon: &Icon) -> &'static str {
     match icon {
         Icon::ArrowUp => "↑",
         Icon::ArrowRight => "→",

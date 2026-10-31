@@ -108,8 +108,19 @@ pub enum RangeCaptureTarget {
     /// splices a reference into the formula at the caret (point-mode insert),
     /// rather than replacing the whole field like [`Self::CfRange`].
     CfFormula,
+    CfFormulaField(CfFormulaField),
     /// The Named Range "Refers to" formula (qualified absolute `Sheet1!$B$2:$D$8`).
     NamedRange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfFormulaField {
+    SecondValue,
+    BarMinimum,
+    BarMaximum,
+    ScaleStop(usize),
+    IconThreshold(usize),
+    RatingThreshold(usize),
 }
 
 /// Which drawer panel (if any) is currently open on the right side.

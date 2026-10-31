@@ -21,7 +21,67 @@ pub(crate) enum ApplyOutcome {
     Changed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PriorityMove {
+    Raise,
+    Lower,
+}
+
 impl SourceSnapshot {
+    pub(super) fn duplicate(
+        &self,
+        model: &UserModel<'_>,
+        index: u32,
+    ) -> Result<(String, CfRuleInput), String> {
+        self.check_source(model, Some(index))?;
+        let position = self
+            .rules
+            .iter()
+            .position(|rule| rule.index == index as usize)
+            .ok_or("The rule no longer exists")?;
+        let view = &self.rules[position];
+        let rule = cf_rule_to_input(
+            &view.cf_rule,
+            self.formats[position].clone().unwrap_or_default(),
+        )
+        .ok_or("This imported rule is read-only")?;
+        Ok((view.range.clone(), rule))
+    }
+
+    pub(super) fn can_move(&self, index: u32, direction: PriorityMove) -> bool {
+        let Some(rule) = self.rules.iter().find(|rule| rule.index == index as usize) else {
+            return false;
+        };
+        self.rules.iter().any(|other| match direction {
+            PriorityMove::Raise => other.priority > rule.priority,
+            PriorityMove::Lower => other.priority < rule.priority,
+        })
+    }
+
+    pub(super) fn move_priority(
+        &self,
+        model: &mut UserModel<'_>,
+        index: u32,
+        direction: PriorityMove,
+    ) -> Result<ApplyOutcome, String> {
+        self.check_source(model, Some(index))?;
+        if !self.rules.iter().any(|rule| rule.index == index as usize) {
+            return Err("The rule no longer exists".into());
+        }
+        if !self.can_move(index, direction) {
+            return Ok(ApplyOutcome::Unchanged);
+        }
+        match direction {
+            PriorityMove::Raise => {
+                model.raise_conditional_formatting_priority(self.sheet, index)?
+            }
+            PriorityMove::Lower => {
+                model.lower_conditional_formatting_priority(self.sheet, index)?
+            }
+        }
+        Ok(ApplyOutcome::Changed)
+    }
+
     pub(crate) fn capture(model: &UserModel<'_>, sheet: u32) -> Result<Self, String> {
         let rules = model.get_conditional_formatting_list(sheet)?;
         let formats = rules
@@ -72,6 +132,18 @@ impl SourceSnapshot {
         rule: &CfRuleInput,
     ) -> Result<ApplyOutcome, String> {
         parse_ranges(range)?;
+        match rule {
+            CfRuleInput::ColorScale { thresholds } => {
+                super::draft::validate_order(thresholds.iter().map(|stop| &stop.cfvo))?
+            }
+            CfRuleInput::IconSet { thresholds, .. } => {
+                super::draft::validate_order(thresholds.iter().map(|stop| &stop.cfvo))?
+            }
+            CfRuleInput::IconRating { thresholds, .. } => {
+                super::draft::validate_order(thresholds.iter().map(|(value, _)| value))?
+            }
+            _ => (),
+        }
         if let CfRuleInput::DataBar {
             min: Some(min),
             max: Some(max),
@@ -259,6 +331,124 @@ mod tests {
         model.undo()?;
         assert!(model.get_conditional_formatting_list(0)?.is_empty());
         assert!(!model.can_undo());
+        Ok(())
+    }
+    #[test]
+    fn duplicate_is_read_only_until_apply_and_adds_one_undo_step() -> Result<(), String> {
+        let mut model = model();
+        let input = CfRuleInput::DataBar {
+            min: Some(Cfvo::Number(-5.0)),
+            max: Some(Cfvo::Number(10.0)),
+            positive_color: ironcalc_base::types::Color::Theme(4, 0.2),
+            negative_color: ironcalc_base::types::Color::Rgb("#ff0000".into()),
+            is_gradient: false,
+            show_value: false,
+        };
+        model.add_conditional_formatting(0, "A1:A5 D4", input.clone())?;
+        let source = SourceSnapshot::capture(&model, 0)?;
+        let before = model.to_bytes();
+        let (range, duplicate) = source.duplicate(&model, 0)?;
+        assert_eq!(duplicate, input);
+        assert_eq!(model.to_bytes(), before);
+        source.apply(&mut model, None, &range, duplicate)?;
+        assert_eq!(model.get_conditional_formatting_list(0)?.len(), 2);
+        model.undo()?;
+        assert_eq!(model.get_conditional_formatting_list(0)?, source.rules);
+        model.redo()?;
+        assert_eq!(model.get_conditional_formatting_list(0)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn priority_swaps_are_adjacent_and_each_has_one_history_step() -> Result<(), String> {
+        let mut model = model();
+        for range in ["A1", "B2", "C3"] {
+            model.add_conditional_formatting(0, range, rule())?;
+        }
+        let source = SourceSnapshot::capture(&model, 0)?;
+        assert_eq!(
+            source.move_priority(&mut model, 2, PriorityMove::Raise)?,
+            ApplyOutcome::Unchanged
+        );
+        assert_eq!(
+            source.move_priority(&mut model, 0, PriorityMove::Lower)?,
+            ApplyOutcome::Unchanged
+        );
+        source.move_priority(&mut model, 0, PriorityMove::Raise)?;
+        let moved = model.get_conditional_formatting_list(0)?;
+        assert_eq!(
+            moved.iter().map(|rule| rule.index).collect::<Vec<_>>(),
+            vec![2, 0, 1]
+        );
+        model.undo()?;
+        assert_eq!(model.get_conditional_formatting_list(0)?, source.rules);
+        model.redo()?;
+        assert_eq!(model.get_conditional_formatting_list(0)?, moved);
+        SourceSnapshot::capture(&model, 0)?.move_priority(&mut model, 0, PriorityMove::Lower)?;
+        assert_eq!(model.get_conditional_formatting_list(0)?, source.rules);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_duplicate_and_move_cannot_target_another_rule() -> Result<(), String> {
+        let mut model = model();
+        model.add_conditional_formatting(0, "A1", rule())?;
+        model.add_conditional_formatting(0, "B2", rule())?;
+        let source = SourceSnapshot::capture(&model, 0)?;
+        model.delete_conditional_formatting(0, 0)?;
+        let before = model.to_bytes();
+        assert!(source.duplicate(&model, 0).is_err());
+        assert!(
+            source
+                .move_priority(&mut model, 0, PriorityMove::Raise)
+                .is_err()
+        );
+        assert_eq!(model.to_bytes(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn priority_changes_preserve_overlap_and_stop_if_true_evaluation() -> Result<(), String> {
+        use ironcalc_base::types::{Color, DxfFont, Fill};
+        for stop in [false, true] {
+            let mut model = model();
+            model.set_user_input(0, 1, 1, "10")?;
+            for (color, stop_if_true) in [("#ff0000", false), ("#0000ff", stop)] {
+                model.add_conditional_formatting(
+                    0,
+                    "A1",
+                    CfRuleInput::Formula {
+                        formula: "=TRUE".into(),
+                        format: Dxf {
+                            fill: Some(Fill {
+                                color: Color::Rgb(color.into()),
+                            }),
+                            font: (color == "#ff0000").then(|| DxfFont {
+                                b: Some(true),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                        stop_if_true,
+                    },
+                )?;
+            }
+            let color = |model: &UserModel<'_>| {
+                model
+                    .get_extended_cell_style(0, 1, 1)
+                    .map(|style| style.style.fill.color)
+            };
+            assert_eq!(color(&model)?, Color::Rgb("#0000ff".into()));
+            assert_eq!(model.get_extended_cell_style(0, 1, 1)?.style.font.b, !stop);
+            let source = SourceSnapshot::capture(&model, 0)?;
+            source.move_priority(&mut model, 0, PriorityMove::Raise)?;
+            assert_eq!(color(&model)?, Color::Rgb("#ff0000".into()));
+            assert!(model.get_extended_cell_style(0, 1, 1)?.style.font.b);
+            model.undo()?;
+            assert_eq!(color(&model)?, Color::Rgb("#0000ff".into()));
+            model.redo()?;
+            assert_eq!(color(&model)?, Color::Rgb("#ff0000".into()));
+        }
         Ok(())
     }
 }

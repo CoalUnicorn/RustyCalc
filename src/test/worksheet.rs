@@ -360,9 +360,7 @@ async fn cf_marks_preserve_revision_selection_and_content_event_reuse() {
 #[wasm_bindgen_test]
 async fn cf_invalid_draft_and_replacement_clear_marks_without_losing_saved_inspection() {
     use crate::components::panels::conditional_formatting::{
-        commands::SourceSnapshot,
-        inspection::{CfInspection, draft_projection},
-        lifecycle::DraftOwner,
+        commands::SourceSnapshot, inspection::CfInspection, lifecycle::DraftOwner,
         ranges::parse_ranges,
     };
     use crate::state::{ActiveDrawer, CfExit, CfRuleEditState};
@@ -405,17 +403,27 @@ async fn cf_invalid_draft_and_replacement_clear_marks_without_losing_saved_inspe
         range: "A1:B3 D4:E6".into(),
         rule,
     }));
-    fixture
-        .state
-        .cf_draft_inspection
-        .set(Some(draft_projection(owner, "F2:H4")));
+    wait_for_commit(&fixture, previous).await;
+    let range_input = window()
+        .document()
+        .expect("worksheet document")
+        .query_selector(".cfm-editor-form .rp-input")
+        .expect("query draft range field")
+        .expect("mounted draft range field")
+        .dyn_into::<web_sys::HtmlInputElement>()
+        .expect("range field is an input");
+    let previous = fixture.state.committed_frame.get_untracked();
+    range_input.set_value("F2:H4");
+    range_input
+        .dispatch_event(&web_sys::Event::new("input").expect("range input event"))
+        .expect("update draft range");
     wait_for_commit(&fixture, previous).await;
     assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 1);
     let previous = fixture.state.committed_frame.get_untracked();
-    fixture
-        .state
-        .cf_draft_inspection
-        .set(Some(draft_projection(owner, "F2:H4 INVALID")));
+    range_input.set_value("F2:H4 INVALID");
+    range_input
+        .dispatch_event(&web_sys::Event::new("input").expect("invalid range input event"))
+        .expect("update invalid draft range");
     wait_for_commit(&fixture, previous).await;
     assert!(
         fixture

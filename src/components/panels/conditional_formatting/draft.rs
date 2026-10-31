@@ -1,6 +1,6 @@
 //! Patch complete imported inputs using changes to the editor controls.
 use ironcalc_base::{
-    cf_types::{CfRuleInput, Cfvo, IconThreshold},
+    cf_types::{CfRuleInput, Cfvo, ColorScaleThreshold, IconThreshold},
     types::{Color, Dxf},
 };
 
@@ -77,13 +77,75 @@ fn patch_icons(
         .iter()
         .zip(baseline)
         .zip(current)
-        .map(|((o, b), c)| IconThreshold {
-            icon: changed(&o.icon, &b.icon, &c.icon),
-            cfvo: changed(&o.cfvo, &b.cfvo, &c.cfvo),
-            color: changed(&o.color, &b.color, &c.color),
-            is_strict: changed(&o.is_strict, &b.is_strict, &c.is_strict),
+        .map(|((original, baseline), current)| patch_icon(original, baseline, current))
+        .collect()
+}
+
+pub(super) fn patch_icon(
+    original: &IconThreshold,
+    baseline: &IconThreshold,
+    current: &IconThreshold,
+) -> IconThreshold {
+    IconThreshold {
+        icon: changed(&original.icon, &baseline.icon, &current.icon),
+        cfvo: changed(&original.cfvo, &baseline.cfvo, &current.cfvo),
+        color: changed(&original.color, &baseline.color, &current.color),
+        is_strict: changed(&original.is_strict, &baseline.is_strict, &current.is_strict),
+    }
+}
+
+fn patch_scale(
+    original: &[ColorScaleThreshold],
+    baseline: &[ColorScaleThreshold],
+    current: &[ColorScaleThreshold],
+) -> Vec<ColorScaleThreshold> {
+    if baseline == current {
+        return original.to_vec();
+    }
+    current
+        .iter()
+        .enumerate()
+        .map(|(index, stop)| {
+            let source_index = if index == 0 {
+                Some(0)
+            } else if index + 1 == current.len() {
+                baseline.len().checked_sub(1)
+            } else if current.len() == baseline.len() {
+                Some(index)
+            } else {
+                None
+            };
+            match source_index.and_then(|index| original.get(index).zip(baseline.get(index))) {
+                Some((original, baseline)) => ColorScaleThreshold {
+                    cfvo: changed(&original.cfvo, &baseline.cfvo, &stop.cfvo),
+                    color: changed(&original.color, &baseline.color, &stop.color),
+                },
+                None => stop.clone(),
+            }
         })
         .collect()
+}
+
+pub(super) fn validate_order<'a>(values: impl IntoIterator<Item = &'a Cfvo>) -> Result<(), String> {
+    let mut previous = [None; 3];
+    for value in values {
+        let comparable = match value {
+            Cfvo::Number(value) => Some((0, *value)),
+            Cfvo::Percent(value) => Some((1, *value)),
+            Cfvo::Percentile(value) => Some((2, *value)),
+            Cfvo::Min | Cfvo::Max | Cfvo::Formula(_) => None,
+        };
+        if let Some((kind, value)) = comparable {
+            if !value.is_finite() || (kind > 0 && !(0.0..=100.0).contains(&value)) {
+                return Err("Enter finite thresholds and percentages from 0 to 100".into());
+            }
+            if previous[kind].is_some_and(|previous| previous > value) {
+                return Err("Thresholds must increase from low to high".into());
+            }
+            previous[kind] = Some(value);
+        }
+    }
+    Ok(())
 }
 
 /// The baseline is the loaded control projection, not a reconstructed source rule.
@@ -104,7 +166,7 @@ pub(super) fn patch(
                 thresholds: c_thresholds,
             },
         ) => CfRuleInput::ColorScale {
-            thresholds: changed(o_thresholds, b_thresholds, c_thresholds),
+            thresholds: patch_scale(o_thresholds, b_thresholds, c_thresholds),
         },
         (
             CfRuleInput::CellIs {
@@ -549,5 +611,60 @@ mod tests {
             assert!(threshold("percent", raw).is_err());
         }
         assert_eq!(threshold("number", " -5 "), Ok(Some(Cfvo::Number(-5.0))));
+    }
+    #[test]
+    fn scale_edits_and_midpoint_changes_preserve_other_source_fields() {
+        let original = vec![
+            ColorScaleThreshold {
+                cfvo: Cfvo::Number(-5.0),
+                color: Color::Theme(4, 0.3),
+            },
+            ColorScaleThreshold {
+                cfvo: Cfvo::Percentile(40.0),
+                color: Color::Theme(5, 0.0),
+            },
+            ColorScaleThreshold {
+                cfvo: Cfvo::Formula("=$D$8".into()),
+                color: Color::Theme(6, 0.0),
+            },
+        ];
+        let mut baseline = original.clone();
+        for stop in &mut baseline {
+            stop.color = Color::Rgb("#123456".into());
+        }
+        let mut current = baseline.clone();
+        current[1].cfvo = Cfvo::Percentile(60.0);
+        let patched = patch_scale(&original, &baseline, &current);
+        assert_eq!(patched[0], original[0]);
+        assert_eq!(patched[2], original[2]);
+        assert_eq!(patched[1].color, original[1].color);
+        let two = patch_scale(
+            &original,
+            &baseline,
+            &[baseline[0].clone(), baseline[2].clone()],
+        );
+        assert_eq!(two, vec![original[0].clone(), original[2].clone()]);
+        let two_baseline = vec![baseline[0].clone(), baseline[2].clone()];
+        let inserted = patch_scale(&two, &two_baseline, &current);
+        assert_eq!(inserted[0], original[0]);
+        assert_eq!(inserted[2], original[2]);
+        assert_eq!(inserted[1], current[1]);
+    }
+
+    #[test]
+    fn threshold_validation_compares_only_matching_units() {
+        assert!(validate_order([&Cfvo::Number(10.0), &Cfvo::Number(-5.0)]).is_err());
+        assert!(validate_order([&Cfvo::Percent(67.0), &Cfvo::Percent(33.0)]).is_err());
+        assert!(validate_order([&Cfvo::Percentile(101.0)]).is_err());
+        assert!(validate_order([&Cfvo::Number(f64::NAN)]).is_err());
+        assert!(
+            validate_order([
+                &Cfvo::Number(50.0),
+                &Cfvo::Percent(10.0),
+                &Cfvo::Formula("=$A$1".into())
+            ])
+            .is_ok()
+        );
+        assert!(validate_order([&Cfvo::Number(10.0), &Cfvo::Number(10.0)]).is_ok());
     }
 }

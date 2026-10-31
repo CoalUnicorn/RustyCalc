@@ -349,7 +349,9 @@
     .cf-drawer { width: 100%; }
     .cf-drawer .cfm-field-row { flex-direction: column; align-items: stretch; }
 }
-@media (pointer: coarse) { .cf-drawer button { min-height: 44px; } }
+@media (pointer: coarse) {
+    .cf-drawer button, .cf-drawer .cfm-rule-actions button { min-height: 44px; }
+}
 @media (prefers-reduced-motion: reduce) { .cf-drawer, .cf-drawer .rp-arm-active { animation: none; } }
 .cf-drawer .cfm-covered .cfm-coverage { font-weight: 700; }
 .cf-drawer .cfm-item-edit { font-weight: 600; }
@@ -358,3 +360,13 @@
 .cfm-area-label { display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px; border: 1px solid var(--cf-area-color); border-radius: 3px; background: var(--cf-area-tint); color: var(--text-primary, #1f2328); font-size: 11px; overflow-wrap: anywhere; }
 .cfm-area-swatch { flex: 0 0 8px; width: 8px; height: 8px; background: var(--cf-area-color); border-radius: 2px; }
 .cfm-range-error { margin: 0; color: var(--danger, #cf222e); font-size: 12px; }
+
+.cfm-family-tabs, .cfm-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.cfm-family-tab, .cfm-preset { padding: 6px 8px; border: 1px solid var(--border-color, #d0d7de); border-radius: 4px; background: var(--bg-primary, #fff); color: var(--text-primary, #1f2328); font: inherit; font-size: 12px; cursor: pointer; }
+.cfm-family-tab[aria-pressed="true"], .cfm-preset-active { border-color: var(--accent, #0969da); box-shadow: inset 0 0 0 1px var(--accent, #0969da); }
+.cfm-threshold-row { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--border-color, #d0d7de); border-radius: 4px; }
+.cfm-threshold-row legend, .cfm-threshold-note { font-size: 12px; color: var(--text-secondary, #656d76); }
+.cfm-editor-preview { display: inline-flex; align-items: center; gap: 8px; min-height: 26px; border: 1px solid var(--border-color, #d0d7de); border-radius: 3px; }
+.cfm-scale-preview { width: 100%; }
+.cfm-save-error { flex: 0 0 auto; margin: 8px 16px; color: var(--danger, #cf222e); font-size: 12px; }
+.cf-drawer .cfm-rule-actions { flex-wrap: wrap; }

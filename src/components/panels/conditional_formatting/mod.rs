@@ -14,6 +14,8 @@ use crate::state::{ActiveDrawer, CfExit};
 pub(crate) mod commands;
 mod draft;
 pub mod editor;
+mod families;
+mod formula_value;
 pub(crate) mod inspection;
 pub(crate) mod lifecycle;
 pub mod list;

@@ -169,6 +169,7 @@ pub(super) fn cf_rule_to_input(rule: &CfRule, format: Dxf) -> Option<CfRuleInput
 #[component]
 pub fn CfRuleList() -> impl IntoView {
     use super::{
+        commands::PriorityMove,
         lifecycle::DraftOwner,
         presentation::{FormatSample, ManagerRules},
     };
@@ -281,6 +282,29 @@ pub fn CfRuleList() -> impl IntoView {
         })?;
         Ok(data)
     };
+    let inspect_rule = move |index: usize| {
+        let result = checked_data(index).and_then(|data| {
+            let row = data
+                .rows
+                .iter()
+                .find(|row| row.view.index == index)
+                .ok_or("The rule no longer exists")?;
+            let areas = row.areas.clone()?;
+            state
+                .cf_inspection
+                .set(Some(super::inspection::CfInspection {
+                    owner: data.owner,
+                    source: data.source,
+                    index: index as u32,
+                    areas,
+                }));
+            Ok(())
+        });
+        if let Err(error) = result {
+            state.cf_inspection.set(None);
+            state.status.set(Some(StatusMessage::Error(error)));
+        }
+    };
     let delete_rule = move |index: usize| {
         let result = checked_data(index).and_then(|data| {
             try_mutate(model, EvaluationMode::Immediate, |model| {
@@ -339,29 +363,69 @@ pub fn CfRuleList() -> impl IntoView {
             state.status.set(Some(StatusMessage::Error(error)));
         }
     };
-    let inspect_rule = move |index: usize| {
+    let duplicate_rule = move |index: usize| {
         let result = checked_data(index).and_then(|data| {
-            let row = data
-                .rows
-                .iter()
-                .find(|row| row.view.index == index)
-                .ok_or("The rule no longer exists")?;
-            let areas = row.areas.clone()?;
-            state
-                .cf_inspection
-                .set(Some(super::inspection::CfInspection {
-                    owner: data.owner,
-                    source: data.source,
-                    index: index as u32,
-                    areas,
-                }));
+            let (range, rule) =
+                model.with_value(|model| data.source.duplicate(model, index as u32))?;
+            state.cf_inspection.set(None);
+            state.request_cf_exit(CfExit::Edit(Box::new(CfRuleEditState {
+                owner: data.owner,
+                source: data.source,
+                sheet: data.owner.sheet,
+                index: None,
+                range,
+                rule,
+            })));
+            WorkbookState::focus_cf_element("cf-editor-back");
             Ok(())
         });
         if let Err(error) = result {
-            state.cf_inspection.set(None);
             state.status.set(Some(StatusMessage::Error(error)));
         }
     };
+    let move_rule =
+        move |index: usize, direction: PriorityMove| {
+            if selection_only.get_untracked() || !query.get_untracked().trim().is_empty() {
+                return;
+            }
+            let result =
+                checked_data(index).and_then(|data| {
+                    if !data.source.can_move(index as u32, direction) {
+                        return Ok(());
+                    }
+                    try_mutate(model, EvaluationMode::Immediate, |model| {
+                        data.source
+                            .move_priority(model, index as u32, direction)
+                            .map(|_| ())
+                    })?;
+                    let fresh = model.with_value(|model| ManagerRules::read(model, data.owner))?;
+                    let row = fresh
+                        .rows
+                        .iter()
+                        .find(|row| row.view.index == index)
+                        .ok_or("The rule no longer exists")?;
+                    state
+                        .cf_inspection
+                        .set(row.areas.as_ref().ok().map(|areas| {
+                            super::inspection::CfInspection {
+                                owner: data.owner,
+                                source: fresh.source,
+                                index: index as u32,
+                                areas: areas.clone(),
+                            }
+                        }));
+                    state.emit_event(SpreadsheetEvent::Format(
+                        FormatEvent::ConditionalFormattingChanged {
+                            sheet: data.owner.sheet,
+                        },
+                    ));
+                    WorkbookState::focus_cf_element(&format!("cf-rule-{index}"));
+                    Ok(())
+                });
+            if let Err(error) = result {
+                state.status.set(Some(StatusMessage::Error(error)));
+            }
+        };
     let new_rule = move |_: web_sys::MouseEvent| {
         let owner = DraftOwner {
             workbook: state.workbook_generation.get_value(),
@@ -438,6 +502,9 @@ pub fn CfRuleList() -> impl IntoView {
                         let coverage_error = row.areas.as_ref().err().map(|error| format!("Coverage unavailable: {error}"));
                         let readonly = !row.editable;
                         let area_text = row.view.range.clone();
+                        let can_raise = data.get_untracked().is_ok_and(|data| data.source.can_move(index as u32, PriorityMove::Raise));
+                        let can_lower = data.get_untracked().is_ok_and(|data| data.source.can_move(index as u32, PriorityMove::Lower));
+                        let filtered = move || selection_only.get() || !query.get().trim().is_empty();
                         let sample = match row.sample {
                             FormatSample::Text { style } => view! { <span class="cfm-sample" style=style title="Illustrative format sample: Aa 123">"Aa 123"</span> }.into_any(),
                             FormatSample::Scale { style } => view! { <span class="cfm-sample cfm-sample-scale" style=style title="Illustrative scale, low to high" aria-label="Color scale sample"></span> }.into_any(),
@@ -461,6 +528,9 @@ pub fn CfRuleList() -> impl IntoView {
                                 {readonly.then(|| view! { <p class="cfm-rule-warning">"Read-only: this imported date rule has no editor. Its dates are preserved."</p> })}
                                 <div class="cfm-rule-actions">
                                     <button class="cfm-item-edit" disabled=readonly on:click=move |_| edit_rule(index)>"Edit"</button>
+                                    <button class="cfm-item-duplicate" disabled=readonly on:click=move |_| duplicate_rule(index)>"Duplicate"</button>
+                                    <button class="cfm-item-raise" aria-label="Raise rule priority" disabled=move || !can_raise || filtered() on:click=move |_| move_rule(index, PriorityMove::Raise)>"Raise"</button>
+                                    <button class="cfm-item-lower" aria-label="Lower rule priority" disabled=move || !can_lower || filtered() on:click=move |_| move_rule(index, PriorityMove::Lower)>"Lower"</button>
                                     <button class="cfm-item-delete" on:click=move |_| delete_rule(index)>"Delete"</button>
                                 </div>
                             </article>
