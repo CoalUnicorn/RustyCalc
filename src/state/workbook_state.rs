@@ -8,6 +8,7 @@ use leptos::prelude::*;
 
 use crate::coord::{CellAddress, RefNode, SheetRange};
 use crate::events::*;
+use crate::input::{mouse::CanvasHandle, nav::GridNavigation};
 use crate::model::CssColor;
 use crate::storage::WorkbookId;
 
@@ -66,11 +67,8 @@ pub struct WorkbookState {
     pub(crate) context_menu: Split<Option<ContextMenuState>>,
     pub(crate) status: Split<Option<StatusMessage>>,
     pub(crate) autoscroll: AutoscrollState,
-    /// Raised when something moved the selection and the viewport may have to
-    /// follow. The rAF loop consumes it before painting, because only the
-    /// renderer knows whether the new active cell actually fits on screen.
-    /// Non-reactive: it schedules work on an already-scheduled frame.
-    pub(crate) scroll_into_view: StoredValue<bool>,
+    pub(crate) canvas_handle: CanvasHandle,
+    pub(crate) grid_navigation: StoredValue<GridNavigation, LocalStorage>,
     /// Which drawer panel (if any) is open — see [`ActiveDrawer`].
     pub(crate) active_drawer: Split<Option<ActiveDrawer>>,
     /// Selected / in-progress row in the Manage Named Ranges dialog.
@@ -154,7 +152,8 @@ impl WorkbookState {
             context_menu: Split::new(None),
             status: Split::new(None),
             autoscroll: AutoscrollState::new(),
-            scroll_into_view: StoredValue::new(false),
+            canvas_handle: StoredValue::new_local(None),
+            grid_navigation: StoredValue::new_local(GridNavigation::default()),
             active_drawer: Split::new(None),
             editing_named_range: Split::new(None),
             editing_cf_rule: Split::new(None),
@@ -163,6 +162,7 @@ impl WorkbookState {
     }
 
     pub(crate) fn advance_workbook_generation(&self) {
+        self.grid_navigation.update_value(GridNavigation::reset);
         self.workbook_generation.update_value(|generation| {
             *generation = generation.wrapping_add(1);
         });
@@ -177,6 +177,7 @@ impl WorkbookState {
     /// must not wipe open drawers.
     pub(crate) fn reset_view_state(&self) {
         self.editing_cell.set(None);
+        self.autoscroll.cancel();
         self.drag.set(DragState::Idle);
         self.hover_link.set(None);
         self.active_drawer.set(None);

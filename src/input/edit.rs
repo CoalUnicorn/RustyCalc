@@ -3,12 +3,12 @@
 use ironcalc_base::UserModel;
 use leptos::prelude::*;
 
-use crate::coord::{CellAddress, SheetRange};
+use crate::coord::SheetRange;
 use crate::events::{ContentEvent, NavigationEvent, SpreadsheetEvent};
 use crate::input::error::EditError;
 use crate::input::formula::FormulaAnalysis;
 use crate::model::{
-    ActiveCellQuery, ArrowKey, EvaluationMode, FormulaAnalyzer, Navigator, mutate,
+    ActiveCellQuery, ArrowKey, EvaluationMode, FormulaAnalyzer,
     style_types::{BooleanValue, StylePath},
     try_mutate,
 };
@@ -175,13 +175,17 @@ fn finish_commit(model: ModelStore, state: &WorkbookState, edit: &EditingCell, d
     state.editing_cell.set(None);
     state.drag.set(DragState::Idle);
 
-    mutate(model, EvaluationMode::Deferred, |m| m.nav_arrow(dir));
-    state.scroll_into_view.set_value(true);
-
-    let nav_address = model.with_value(CellAddress::from_view);
+    let mut navigation_events = Vec::new();
+    let navigation = crate::input::nav::collect_grid_events(
+        model,
+        state,
+        iron_canvas_navigation::GridCommand::Navigate(crate::input::nav::arrow_intent(dir)),
+        false,
+        &mut navigation_events,
+    );
     let mut events = vec![
         SpreadsheetEvent::Content(ContentEvent::CellChanged {
-            // The edited cell — `nav_arrow` above already moved the active
+            // The edited cell — navigation above already moved the active
             // cell, so `active_cell()` here would report where the cursor
             // landed, not what changed. Consumers (row-height autofit) key
             // off the edited row.
@@ -196,16 +200,17 @@ fn finish_commit(model: ModelStore, state: &WorkbookState, edit: &EditingCell, d
             address: model.with_value(|m| m.active_cell()),
             committed: true,
         }),
-        SpreadsheetEvent::Navigation(NavigationEvent::SelectionChanged {
-            address: nav_address,
-        }),
     ];
     if edit.text.starts_with('=') {
         events.push(SpreadsheetEvent::Content(ContentEvent::FormulaChanged {
             address: edit.address,
         }));
     }
+    events.extend(navigation_events);
     state.emit_events(events);
+    if let Err(error) = navigation {
+        web_sys::console::warn_1(&error.to_string().into());
+    }
 
     crate::util::refocus_workbook();
 }

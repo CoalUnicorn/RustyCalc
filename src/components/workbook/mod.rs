@@ -33,18 +33,31 @@ pub fn Workbook() -> impl IntoView {
     let clipboard_store = expect_context::<StoredValue<Option<AppClipboard>, LocalStorage>>();
 
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        // Don't intercept keystrokes from panel form elements (Named Ranges, etc.).
-        // Exception: the cell-editor <textarea> formula-bar must bubble Enter/Escape/Tab/Arrow
-        // up to this handler, so we only block textarea when not in editing mode.
+        if ev.is_composing() || ev.get_modifier_state("AltGraph") {
+            return;
+        }
+        // The workbook textareas suppress browser defaults and still send
+        // their edit keys here. Drawer form controls own their keys.
+        let mut workbook_editor = false;
         if let Some(target) = ev.target() {
             use wasm_bindgen::JsCast;
             if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
                 let tag = el.tag_name().to_ascii_lowercase();
-                let is_editing = state.editing_cell.get_untracked().is_some();
-                if tag == "select" || ((tag == "input" || tag == "textarea") && !is_editing) {
+                workbook_editor = state.editing_cell.get_untracked().is_some()
+                    && [state.formula_input_ref, state.cell_editor_ref]
+                        .into_iter()
+                        .any(|node| {
+                            node.get_untracked()
+                                .is_some_and(|editor| el.is_same_node(Some(&editor)))
+                        });
+                if matches!(tag.as_str(), "select" | "input" | "textarea") && !workbook_editor {
                     return;
                 }
             }
+        }
+
+        if ev.default_prevented() && !workbook_editor {
+            return;
         }
 
         let key = ev.key();

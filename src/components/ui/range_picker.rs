@@ -58,7 +58,15 @@ pub fn RangePickerInput(
     // overwrites the field with the freshly-formatted selection.
     Effect::new(move |_| {
         // Subscribe to the navigation bus — this is the trigger.
-        let _ = state.events.navigation.get();
+        if !state
+            .events
+            .navigation
+            .get()
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
+        {
+            return;
+        }
         if state.range_capture.get_untracked() == Some(target) {
             value.set(format.apply(model));
         }

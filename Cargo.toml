@@ -39,6 +39,7 @@ iron-canvas-canvas2d = { version = "0.1.0-beta.2", path = "../iron-canvas/crates
 iron-canvas = { version = "0.1.0-beta.2", path = "../iron-canvas/crates/iron-canvas" }
 iron-canvas-export = { version = "0.1.0-beta.2", path = "../iron-canvas/crates/iron-canvas-export", default-features = false, features = ["svg"] }
 bitcode = "0.6.9"
+iron-canvas-navigation = { version = "0.1.0-beta.2", path = "../iron-canvas/crates/iron-canvas-navigation" }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"

@@ -200,12 +200,6 @@ impl ArrowKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PageDir {
-    Up,
-    Down,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrozenPanes {
     pub rows: i32,
     pub cols: i32,

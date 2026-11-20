@@ -1,154 +1,295 @@
-//! Navigation actions: arrow keys, page up/down, home/end, sheet switching.
+//! Route worksheet input through the shared controller and publish its changes.
 
-use leptos::prelude::{SetValue, WithValue};
+use iron_canvas_core::{
+    CellCoord, ScrollPosition,
+    navigation::{Direction, NavigationIntent},
+};
+use iron_canvas_navigation::{
+    DispatchOutcome, GridCommand, GridInput, NavigationController, Pane, SelectionReveal, SheetId,
+    ViewIdentity,
+};
+use ironcalc_base::UserModel;
+use leptos::prelude::*;
 
-use crate::coord::{CellAddress, SheetRange};
+use crate::coord::{CellAddress, CellArea, SheetRange};
 use crate::events::{NavigationEvent, SpreadsheetEvent};
 use crate::input::error::NavError;
-use crate::model::{
-    ActiveCellQuery, ArrowKey, EvaluationMode, Navigator, PageDir, mutate, try_mutate,
-};
+use crate::input::sheet::select_sheet;
+use crate::model::{ArrowKey, SheetRoster};
 use crate::state::{ModelStore, WorkbookState};
 
-/// Helper to emit SelectionChanged event after navigation.
-///
-/// Also arms the viewport follow: every arm of `execute_nav` funnels through
-/// here or through [`emit_selection_range_changed`], so the two helpers are the
-/// complete set of "the selection moved" sites in this module.
-fn emit_selection_changed(model: ModelStore, state: &WorkbookState) {
-    let address = model.with_value(CellAddress::from_view);
-    state.scroll_into_view.set_value(true);
-    state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::SelectionChanged { address },
-    ));
+#[derive(Default)]
+pub(crate) struct GridNavigation {
+    controller: NavigationController,
+    active: Option<(ViewIdentity, Pane, u64)>,
 }
 
-/// Helper to emit SelectionRangeChanged event after range operations
-fn emit_selection_range_changed(model: ModelStore, state: &WorkbookState) {
-    let sheet_area = model.with_value(SheetRange::from_view);
-    state.scroll_into_view.set_value(true);
-    state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::SelectionRangeChanged { sheet_area },
-    ));
+impl GridNavigation {
+    pub(crate) fn reset(&mut self) {
+        self.controller.reset();
+        self.active = None;
+    }
+
+    pub(crate) fn remove_sheet(&mut self, workbook_id: u64, sheet_id: SheetId) {
+        self.controller.remove_sheet(workbook_id, sheet_id);
+        if self.active.is_some_and(|(view, _, _)| {
+            view.workbook_id == workbook_id && view.sheet_id == sheet_id
+        }) {
+            self.active = None;
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        model: &mut UserModel<'_>,
+        state: &WorkbookState,
+    ) -> Result<(u32, ViewIdentity, Pane), NavError> {
+        let sheet = model.get_selected_sheet();
+        let sheet_id = model.get_model().workbook.worksheet(sheet)?.sheet_id;
+        let identity = ViewIdentity {
+            workbook_id: state.workbook_generation.get_value(),
+            view_id: 0,
+            sheet_id: SheetId::new(sheet_id),
+        };
+        let pane = state
+            .canvas_handle
+            .try_update_value(|canvas| {
+                canvas
+                    .as_mut()
+                    .map(|scene| scene.input_pane(model, sheet))
+                    .transpose()
+            })
+            .ok_or_else(|| NavError::Engine("worksheet canvas is unavailable".into()))??;
+        // Model-only callers can change selection before a canvas is mounted.
+        // The first real layout normalizes the position before it is drawn.
+        let pane = match pane {
+            Some(pane) => pane,
+            None => Pane {
+                width: 0,
+                height: 0,
+                frozen_rows: model.get_frozen_rows_count(sheet)?,
+                frozen_columns: model.get_frozen_columns_count(sheet)?,
+            },
+        };
+        let revision = state.render_revision.get_untracked();
+        let context = (identity, pane, revision);
+        if self.active.map(|(view, _, _)| view) != Some(identity) {
+            self.controller
+                .attach_primary(model, identity, pane)
+                .map_err(grid_error)?;
+        } else if self.active != Some(context) {
+            // A dimension edit can invalidate an offset even when the pane's
+            // visible dimensions stay the same.
+            self.controller
+                .resize(model, identity, pane)
+                .map_err(grid_error)?;
+        }
+        if pane.width > 0 && pane.height > 0 && self.active != Some(context) {
+            model.set_window_width(f64::from(pane.width));
+            model.set_window_height(f64::from(pane.height));
+        }
+        self.active = Some(context);
+        Ok((sheet, identity, pane))
+    }
 }
 
-/// Navigation actions that move or extend the active cell selection.
+fn grid_error(error: iron_canvas_navigation::GridError) -> NavError {
+    NavError::Engine(error.to_string())
+}
+
+fn with_navigation<T>(
+    model: ModelStore,
+    state: &WorkbookState,
+    use_view: impl FnOnce(&mut GridNavigation, &mut UserModel<'_>) -> Result<T, NavError>,
+) -> Result<T, NavError> {
+    model
+        .try_update_value(|model| {
+            state
+                .grid_navigation
+                .try_update_value(|navigation| use_view(navigation, model))
+        })
+        .flatten()
+        .ok_or_else(|| NavError::Engine("worksheet model is unavailable".into()))?
+}
+
+pub(crate) fn frame_view(
+    model: ModelStore,
+    state: &WorkbookState,
+) -> Result<(u32, ScrollPosition), NavError> {
+    with_navigation(model, state, |navigation, model| {
+        let (sheet, identity, _) = navigation.prepare(model, state)?;
+        let position = navigation
+            .controller
+            .view_position(identity)
+            .ok_or_else(|| NavError::Engine("worksheet view is unavailable".into()))?;
+        Ok((sheet, position))
+    })
+}
+
+pub(crate) fn collect_grid_events(
+    model: ModelStore,
+    state: &WorkbookState,
+    command: GridCommand,
+    capture_click: bool,
+    events: &mut Vec<SpreadsheetEvent>,
+) -> Result<bool, NavError> {
+    let (sheet, update) = with_navigation(model, state, |navigation, model| {
+        let (sheet, identity, pane) = navigation.prepare(model, state)?;
+        match navigation.controller.dispatch_default(
+            model,
+            identity,
+            pane,
+            GridInput::Command(command),
+        ) {
+            DispatchOutcome::Handled(update) => Ok((sheet, update)),
+            DispatchOutcome::Unhandled => {
+                Err(NavError::Engine("grid command was not handled".into()))
+            }
+            DispatchOutcome::Host(action) => match action {},
+        }
+    })?;
+
+    if let Some(view) = update.view {
+        // A new click can supply a range picker even when it hits the current
+        // cell. Wheel input and repeated drag samples report actual changes.
+        if (update.selection_changed
+            || capture_click
+                && update.result.is_ok()
+                && state.range_capture.get_untracked().is_some())
+            && let Some(selection) = view.selection
+        {
+            let range_command = match command {
+                GridCommand::Navigate(
+                    NavigationIntent::ExtendStep(_) | NavigationIntent::SelectUsedRange,
+                )
+                | GridCommand::SelectRange { .. } => true,
+                GridCommand::Select { anchor, focus, .. } => anchor != focus,
+                _ => false,
+            };
+            let event = if range_command {
+                NavigationEvent::SelectionRangeChanged {
+                    sheet_area: SheetRange {
+                        sheet,
+                        area: CellArea {
+                            r1: selection.range.first.row,
+                            c1: selection.range.first.col,
+                            r2: selection.range.last.row,
+                            c2: selection.range.last.col,
+                        },
+                    },
+                }
+            } else {
+                NavigationEvent::SelectionChanged {
+                    address: CellAddress {
+                        sheet,
+                        row: selection.active_cell.row,
+                        column: selection.active_cell.col,
+                    },
+                }
+            };
+            events.push(SpreadsheetEvent::Navigation(event));
+        }
+        if update.viewport_changed {
+            events.push(SpreadsheetEvent::Navigation(
+                NavigationEvent::ViewportScrolled {
+                    sheet,
+                    top_row: view.position.first_cell.row,
+                    left_col: view.position.first_cell.col,
+                },
+            ));
+        }
+    }
+
+    update.result.map_err(grid_error)?;
+    Ok(update.viewport_changed)
+}
+
+pub(crate) fn run_grid_command(
+    model: ModelStore,
+    state: &WorkbookState,
+    command: GridCommand,
+    capture_click: bool,
+) -> Result<bool, NavError> {
+    let mut events = Vec::new();
+    let result = collect_grid_events(model, state, command, capture_click, &mut events);
+    if !events.is_empty() {
+        state.emit_events(events);
+    }
+    result
+}
+
+pub(crate) fn select_cells(
+    model: ModelStore,
+    state: &WorkbookState,
+    focus: CellCoord,
+    extend: bool,
+    capture_click: bool,
+) {
+    let anchor = if extend {
+        let address = model.with_value(CellAddress::from_view);
+        CellCoord {
+            row: address.row,
+            col: address.column,
+        }
+    } else {
+        focus
+    };
+    if let Err(error) = run_grid_command(
+        model,
+        state,
+        GridCommand::Select {
+            anchor,
+            focus,
+            reveal: SelectionReveal::PreserveViewport,
+        },
+        capture_click,
+    ) {
+        state
+            .status
+            .set(Some(crate::state::StatusMessage::Error(error.to_string())));
+    }
+}
+
+pub(crate) fn arrow_intent(key: ArrowKey) -> NavigationIntent {
+    NavigationIntent::Step(match key {
+        ArrowKey::Up => Direction::Up,
+        ArrowKey::Down => Direction::Down,
+        ArrowKey::Left => Direction::Left,
+        ArrowKey::Right => Direction::Right,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum NavAction {
-    /// Move the active cell one step in a direction.
-    Arrow(ArrowKey),
-    /// Ctrl+Arrow: jump to the data boundary in a direction.
-    Edge(ArrowKey),
-    /// Ctrl+Home: jump to A1.
-    JumpToA1,
-    /// Ctrl+End: jump to the last used cell.
-    JumpToLastCell,
-    /// Shift+Arrow: extend the selection range.
-    ExpandSelection(ArrowKey),
-    PageDown,
-    PageUp,
-    /// Home: move to column A of the current row.
-    RowHome,
-    /// End: move to the last used cell in the current row.
-    RowEnd,
-    /// Alt+Arrow: cycle sheets; +1 = next, -1 = previous.
+    Grid(NavigationIntent),
     SwitchSheet(i32),
-    /// Ctrl+A: select the used data range.
-    SelectAll,
 }
 
-/// Dispatch a [`NavAction`] against the model and UI state.
 pub fn execute_nav(
     action: &NavAction,
     model: ModelStore,
     state: &WorkbookState,
 ) -> Result<(), NavError> {
-    match action {
-        NavAction::Arrow(dir) => {
-            mutate(model, EvaluationMode::Deferred, |m| m.nav_arrow(*dir));
-            emit_selection_changed(model, state);
-        }
-        NavAction::Edge(dir) => {
-            mutate(model, EvaluationMode::Deferred, |m| m.nav_to_edge(*dir));
-            emit_selection_changed(model, state);
-        }
-        NavAction::JumpToA1 => {
-            mutate(model, EvaluationMode::Deferred, |m| m.nav_set_cell(1, 1));
-            emit_selection_changed(model, state);
-        }
-        NavAction::JumpToLastCell => {
-            mutate(model, EvaluationMode::Deferred, |m| {
-                m.nav_to_edge(ArrowKey::Down);
-                m.nav_to_edge(ArrowKey::Right);
-            });
-            emit_selection_changed(model, state);
-        }
-        NavAction::ExpandSelection(dir) => {
-            mutate(model, EvaluationMode::Deferred, |m| {
-                m.nav_expand_selection(*dir)
-            });
-            emit_selection_range_changed(model, state);
-        }
-        NavAction::PageDown => {
-            mutate(model, EvaluationMode::Deferred, |m| {
-                m.nav_page(PageDir::Down)
-            });
-            emit_selection_changed(model, state);
-        }
-        NavAction::PageUp => {
-            mutate(model, EvaluationMode::Deferred, |m| m.nav_page(PageDir::Up));
-            emit_selection_changed(model, state);
-        }
-        NavAction::RowHome => {
-            mutate(model, EvaluationMode::Deferred, |m| m.nav_home_row());
-            emit_selection_changed(model, state);
-        }
-        NavAction::RowEnd => {
-            mutate(model, EvaluationMode::Deferred, |m| {
-                m.nav_to_edge(ArrowKey::Right)
-            });
-            emit_selection_changed(model, state);
+    match *action {
+        NavAction::Grid(intent) => {
+            run_grid_command(model, state, GridCommand::Navigate(intent), false)?;
         }
         NavAction::SwitchSheet(delta) => {
-            let delta = *delta;
-            let previous_sheet = model.with_value(|m| m.get_selected_sheet());
-
-            try_mutate(
-                model,
-                EvaluationMode::Deferred,
-                move |m| -> Result<(), NavError> {
-                    let current = m.get_selected_sheet();
-                    let visible: Vec<u32> = m
-                        .get_worksheets_properties()
-                        .iter()
-                        .filter(|s| s.state == "visible")
-                        .map(|s| s.sheet_id)
-                        .collect();
-                    if let Some(pos) = visible.iter().position(|&id| id == current) {
-                        let next = (pos as i32 + delta).rem_euclid(visible.len() as i32) as usize;
-                        m.set_selected_sheet(visible[next])
-                            .map_err(|e| NavError::Engine(e.to_string()))?;
-                    }
-                    Ok(())
-                },
-            )?;
-
-            let new_sheet = model.with_value(|m| m.get_selected_sheet());
-            if previous_sheet != new_sheet {
-                state.emit_event(SpreadsheetEvent::Navigation(
-                    NavigationEvent::ActiveSheetChanged {
-                        from_sheet: previous_sheet,
-                        to_sheet: new_sheet,
-                    },
-                ));
-            }
-        }
-        NavAction::SelectAll => {
-            mutate(model, EvaluationMode::Deferred, |m| {
-                let area = m.sheet_dimension();
-                m.nav_select_range(area);
+            let next = model.with_value(|model| {
+                let current = model.get_selected_sheet();
+                let visible: Vec<_> = model
+                    .get_sheet_visible()
+                    .into_iter()
+                    .map(|(_, index)| index)
+                    .collect();
+                let index = visible.iter().position(|&index| index == current)?;
+                let next = (index as i32 + delta).rem_euclid(visible.len() as i32) as usize;
+                Some(visible[next])
             });
-            emit_selection_range_changed(model, state);
+            if let Some(next) = next {
+                select_sheet(next, model, state)
+                    .map_err(|error| NavError::Engine(error.to_string()))?;
+            }
         }
     }
     Ok(())

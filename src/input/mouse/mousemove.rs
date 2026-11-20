@@ -8,17 +8,16 @@
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, closure::Closure};
 
-use crate::coord::{
-    CellAddress, CellArea, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LAST_COLUMN, LAST_ROW, RefNode,
-    SheetRange,
-};
-use crate::events::{FormatEvent, NavigationEvent, SpreadsheetEvent};
+use crate::coord::{CellAddress, CellArea, DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, RefNode};
+use crate::events::{FormatEvent, SpreadsheetEvent};
 use crate::input::error::StructError;
 use crate::input::formula::splice_ref;
-use crate::model::{ArrowKey, EvaluationMode, FormulaAnalyzer, Navigator, SheetRoster, try_mutate};
+use crate::input::nav::{run_grid_command, select_cells};
+use crate::model::{EvaluationMode, FormulaAnalyzer, SheetRoster, try_mutate};
 use crate::state::{DragState, ModelStore, StatusMessage, WorkbookState};
-use iron_canvas_core::PixelRect;
 use iron_canvas_core::scene_geometry::GridHit;
+use iron_canvas_core::{PixelRect, Point};
+use iron_canvas_navigation::GridCommand;
 use ironcalc_base::UserModel;
 
 use super::cursor_hint::{clear_hover, set_hover_probe};
@@ -30,93 +29,72 @@ const AUTOSCROLL_ZONE: f64 = 40.0;
 /// Milliseconds between auto-scroll ticks while the cursor is in the edge zone.
 const AUTOSCROLL_MS: i32 = 80;
 
-/// Called on each timer tick while a drag is active near a canvas edge.
-///
-/// Advances the viewport one step in the stored direction, re-resolves the
-/// last-known mouse position into the shifted viewport, then updates the
-/// active drag state so the canvas repaints without the user needing to move
-/// the mouse.
-fn autoscroll_tick(model: ModelStore, state: WorkbookState, icv: CanvasHandle) {
-    let (dx, dy) = state.autoscroll.dir.get_value();
-    if dx == 0 && dy == 0 {
+const AUTOSCROLL_PIXELS_PER_MS: f64 = 0.30;
+
+fn now() -> f64 {
+    window()
+        .performance()
+        .map_or_else(js_sys::Date::now, |clock| clock.now())
+}
+
+/// Advance the view now. Re-read the pointer target after the new frame commits.
+fn autoscroll_tick(model: ModelStore, state: WorkbookState) {
+    if !matches!(
+        state.drag.get_untracked(),
+        DragState::Selecting | DragState::Extending { .. }
+    ) {
+        state.autoscroll.cancel();
         return;
     }
-    let sheet = model.with_value(UserModel::get_selected_sheet);
-    // nav_expand_selection (-> on_expand_selected_range / Shift+Arrow) extends
-    // the range AND calls set_top_left_visible_cell when the endpoint goes off-screen.
-    // nav_extend_selection (-> on_area_selecting) only updates the range with no scroll.
-    // nav_arrow collapses the selection anchor — never use it during a drag.
-    match state.drag.get_untracked() {
-        DragState::Selecting => {
-            model.update_value(|m| {
-                if dx > 0 {
-                    m.nav_expand_selection(ArrowKey::Right);
-                }
-                if dx < 0 {
-                    m.nav_expand_selection(ArrowKey::Left);
-                }
-                if dy > 0 {
-                    m.nav_expand_selection(ArrowKey::Down);
-                }
-                if dy < 0 {
-                    m.nav_expand_selection(ArrowKey::Up);
-                }
-            });
-            let sheet_area = model.with_value(SheetRange::from_view);
-            state.scroll_into_view.set_value(true);
-            state.emit_event(SpreadsheetEvent::Navigation(
-                NavigationEvent::SelectionRangeChanged { sheet_area },
-            ));
-        }
-        // Deliberately does *not* arm scroll_into_view: this arm scrolls the
-        // viewport while leaving the selection put, so following the active
-        // cell would drag the view straight back.
-        DragState::Extending { .. } => {
-            // set_top_left_visible_cell scrolls without touching the selection
-            // range — the source cells the autofill will fill from must stay intact.
-            let (mx, my) = state.autoscroll.pos.get_value();
-            model.update_value(|m| {
-                let view = m.get_selected_view();
-                let new_top = (view.top_row + dy).clamp(1, LAST_ROW);
-                let new_left = (view.left_column + dx).clamp(1, LAST_COLUMN);
-                if let Err(e) = m.set_top_left_visible_cell(new_top, new_left) {
-                    web_sys::console::warn_1(&format!("[rustycalc nav] scroll: {e}").into());
-                }
-            });
-            // Resolve the new drag-target against the *previous* painted frame.
-            // The scroll mutation above won't be reflected on canvas until the
-            // next render, so hit_test against the committed frame matches
-            // what the user still sees.
-            if let Some(GridHit::Cell(coord)) = with_canvas(icv, model, state, |h| {
-                h.hit_test(iron_canvas_core::Point {
-                    x: mx as i32,
-                    y: my as i32,
-                })
-            })
-            .flatten()
-            {
-                state.drag.set(DragState::Extending {
-                    to_row: coord.row,
-                    to_col: coord.col,
-                });
-            }
-        }
-        _ => {
+    let at = now();
+    let elapsed = (at - state.autoscroll.last_tick.get_value()).clamp(0.0, 100.0);
+    state.autoscroll.last_tick.set_value(at);
+    let distance = elapsed * AUTOSCROLL_PIXELS_PER_MS;
+    let (dx, dy) = state.autoscroll.dir.get_value();
+    let command = GridCommand::Scroll {
+        dx: distance * f64::from(dx),
+        dy: distance * f64::from(dy),
+    };
+    match run_grid_command(model, &state, command, false) {
+        Ok(true) => state.autoscroll.pending_hit.set_value(true),
+        Ok(false) => {}
+        Err(error) => {
             state.autoscroll.cancel();
-            return;
+            state
+                .status
+                .set(Some(StatusMessage::Error(error.to_string())));
         }
     }
-    let (top_row, left_col) = model.with_value(|m| {
-        let v = m.get_selected_view();
-        (v.top_row, v.left_column)
-    });
-    state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::ViewportScrolled {
-            sheet,
-            top_row,
-            left_col,
-        },
-    ));
+}
+
+pub(crate) fn update_scrolled_drag(model: ModelStore, state: WorkbookState, icv: CanvasHandle) {
+    if !state.autoscroll.pending_hit.get_value() {
+        return;
+    }
+    state.autoscroll.pending_hit.set_value(false);
+    let (x, y) = state.autoscroll.pos.get_value();
+    let hit = with_canvas(icv, model, state, |scene| {
+        let pane = scene.scroll_pane_rect()?;
+        if pane.width <= 0 || pane.height <= 0 {
+            return None;
+        }
+        scene.hit_test(Point {
+            x: (x as i32).clamp(pane.top_left.x, pane.right() - 1),
+            y: (y as i32).clamp(pane.top_left.y, pane.bottom() - 1),
+        })
+    })
+    .flatten();
+    let Some(GridHit::Cell(cell)) = hit else {
+        return;
+    };
+    match state.drag.get_untracked() {
+        DragState::Selecting => select_cells(model, &state, cell, true, false),
+        DragState::Extending { .. } => state.drag.set(DragState::Extending {
+            to_row: cell.row,
+            to_col: cell.col,
+        }),
+        _ => {}
+    }
 }
 
 /// Compute the scroll direction from the cursor position and the *scrollable
@@ -136,9 +114,9 @@ fn update_autoscroll(
     pane: Option<PixelRect>,
     model: ModelStore,
     state: WorkbookState,
-    icv: CanvasHandle,
 ) {
     let Some(pane) = pane else {
+        state.autoscroll.cancel();
         return;
     };
     // An axis whose frozen band fills the canvas has no scrollable extent, so
@@ -171,7 +149,8 @@ fn update_autoscroll(
         return; // timer already running; direction update above is enough
     }
     // `cb.forget()` hands ownership to the JS GC for the lifetime of the interval.
-    let cb = Closure::<dyn FnMut()>::new(move || autoscroll_tick(model, state, icv));
+    state.autoscroll.last_tick.set_value(now());
+    let cb = Closure::<dyn FnMut()>::new(move || autoscroll_tick(model, state));
     let id = leptos::prelude::window()
         .set_interval_with_callback_and_timeout_and_arguments_0(
             cb.as_ref().unchecked_ref::<web_sys::js_sys::Function>(),
@@ -270,6 +249,14 @@ pub fn handle_mousemove(
         | DragState::DraggingFormulaRef { .. } => {}
     }
 
+    if matches!(
+        state.drag.get_untracked(),
+        DragState::Selecting | DragState::Extending { .. }
+    ) {
+        let pane = with_canvas(icv, model, state, |scene| scene.scroll_pane_rect()).flatten();
+        update_autoscroll(x, y, pane, model, state);
+    }
+
     // Hit-test against the committed frame. Anything that isn't a Cell (header,
     // corner, autofill handle, off-canvas) means the drag-target sits outside
     // the scrollable grid — bail and let the autoscroll timer (if any)
@@ -285,13 +272,8 @@ pub fn handle_mousemove(
     };
     let (row, col) = (coord.row, coord.col);
 
-    // `None` until the first paint (no frame, so no pane geometry) — the drag
-    // state below still updates, only the edge-scroll is skipped.
-    let pane = with_canvas(icv, model, state, |h| h.scroll_pane_rect()).flatten();
-
     match state.drag.get_untracked() {
         DragState::Extending { .. } => {
-            update_autoscroll(x, y, pane, model, state, icv);
             state.drag.set(DragState::Extending {
                 to_row: row,
                 to_col: col,
@@ -350,30 +332,7 @@ pub fn handle_mousemove(
                 });
             }
         }
-        DragState::Selecting => {
-            update_autoscroll(x, y, pane, model, state, icv);
-            let (eff_row, eff_col) = model.with_value(|m| {
-                let view = m.get_selected_view();
-                let ec = if col == view.left_column && view.left_column > 1 {
-                    col - 1
-                } else {
-                    col
-                };
-                let er = if row == view.top_row && view.top_row > 1 {
-                    row - 1
-                } else {
-                    row
-                };
-                (er, ec)
-            });
-            model.update_value(|m| {
-                m.nav_extend_selection(eff_row, eff_col);
-            });
-            let sheet_area = model.with_value(SheetRange::from_view);
-            state.emit_event(SpreadsheetEvent::Navigation(
-                NavigationEvent::SelectionRangeChanged { sheet_area },
-            ));
-        }
+        DragState::Selecting => select_cells(model, &state, coord, true, false),
         DragState::DraggingFormulaRef {
             ref_idx,
             zone,

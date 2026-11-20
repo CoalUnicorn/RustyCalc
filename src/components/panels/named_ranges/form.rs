@@ -76,7 +76,15 @@ pub fn NamedRangeForm() -> impl IntoView {
 
     Effect::new(move |_| {
         // Subscribe to the navigation bus — selection changes are the trigger.
-        let _ = state.events.navigation.get();
+        if !state
+            .events
+            .navigation
+            .get()
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
+        {
+            return;
+        }
         if state.range_capture.get_untracked() != Some(RangeCaptureTarget::NamedRange) {
             return;
         }

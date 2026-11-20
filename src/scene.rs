@@ -140,20 +140,23 @@ impl SceneHandle {
             })
     }
 
-    /// Minimal origin that brings `(row, column)` fully inside the committed
-    /// scroll pane, or `None` when it already fits. Reads model extents.
-    pub fn scroll_to_show(
-        &self,
+    pub(crate) fn committed_sheet_id(&self) -> Option<iron_canvas_ironcalc::SheetId> {
+        self.session.committed_frame().map(|frame| frame.sheet_id)
+    }
+
+    pub(crate) fn input_pane(
+        &mut self,
         workbook: &UserModel<'_>,
         sheet: u32,
-        workbook_id: u64,
-        row: i32,
-        column: i32,
-    ) -> Option<(i32, i32)> {
-        if !self.matches_context(sheet, workbook_id) {
-            return None;
-        }
-        self.session.scroll_to_show(workbook, row, column)
+    ) -> Result<iron_canvas_navigation::Pane, String> {
+        let (width, height) = self.size.to_logical_extent();
+        self.session
+            .scrollable_pane(workbook, SheetIndex::new(sheet), width, height)
+            .map(Into::into)
+    }
+
+    pub(crate) fn fonts_changed(&mut self) {
+        self.session.invalidate_grid();
     }
 
     pub fn fit_column_width(
@@ -179,20 +182,6 @@ impl SceneHandle {
     }
 }
 
-/// Clamp a live requested origin so the first scrollable row and column do
-/// not overlap their frozen bands.
-pub(crate) fn clamp_viewport_origin(
-    origin: CellCoord,
-    frozen_rows: i32,
-    frozen_columns: i32,
-) -> CellCoord {
-    CellCoord {
-        row: origin.row.max(frozen_rows.saturating_add(1)),
-        col: origin.col.max(frozen_columns.saturating_add(1)),
-    }
-}
-
-/// Keep a copied range on its source sheet when building a worksheet overlay.
 pub(crate) fn clipboard_range_on_sheet(
     clipboard_sheet: u32,
     range: CellArea,
