@@ -7,7 +7,7 @@
 
 use iron_canvas::{
     CanvasSession, DisplayCell, FormulaRefHit, OverlayState, RenderOutcome, RenderRequest,
-    RevisionToken,
+    RevisionToken, SheetIndex,
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{
@@ -33,7 +33,7 @@ pub struct SceneHandle {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SceneContext {
     workbook_id: u64,
-    sheet: u32,
+    sheet: SheetIndex,
 }
 
 impl SceneHandle {
@@ -79,11 +79,6 @@ impl SceneHandle {
         }
         web_sys::console::time_end_with_label(TIMER_LABEL);
         result.map_err(|e| format!("{e:?}"))
-    }
-
-    /// Drop backend metric caches after a font change.
-    pub fn invalidate(&mut self) {
-        self.session.invalidate();
     }
 
     pub fn size(&self) -> CanvasSize {
@@ -138,7 +133,11 @@ impl SceneHandle {
 
     /// Whether committed geometry belongs to the live worksheet and workbook.
     pub(crate) fn matches_context(&self, sheet: u32, workbook_id: u64) -> bool {
-        self.committed_context == Some(SceneContext { workbook_id, sheet })
+        self.committed_context
+            == Some(SceneContext {
+                workbook_id,
+                sheet: SheetIndex::new(sheet),
+            })
     }
 
     /// Minimal origin that brings `(row, column)` fully inside the committed
@@ -213,13 +212,9 @@ pub fn request_for(
 ) -> RenderRequest {
     let (width, height) = size.to_logical_extent();
     RenderRequest {
-        sheet,
+        sheet: SheetIndex::new(sheet),
         revision,
-        viewport: WorksheetViewport {
-            first_cell,
-            width,
-            height,
-        },
+        viewport: WorksheetViewport::aligned(first_cell, width, height),
         theme,
         overlays,
     }

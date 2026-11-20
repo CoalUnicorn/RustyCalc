@@ -264,7 +264,12 @@ async fn worksheet_refreshes_selection_after_hiding_a_sheet() {
     wait_for_commit(&fixture, previous_commit).await;
 
     assert_eq!(
-        fixture.state.overlays.get_untracked().active_cell,
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .selection_snapshot
+            .map(|snapshot| snapshot.active_cell()),
         Some(iron_canvas_core::CellCoord { row: 5, col: 2 })
     );
 }

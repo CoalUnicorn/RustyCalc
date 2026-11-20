@@ -7,9 +7,9 @@
 //! against the committed frame (freeze clamp + scroll-into-view), builds the
 //! `RenderRequest` from the current selection/overlays, and renders.
 //!
-//! The scene session owns frame reuse: an unchanged revision does no work, and
-//! a changed one re-prepares against the previous frame, so there is no
-//! per-category dirty routing here.
+//! Every accepted request prepares a complete frame from the live workbook.
+//! The revision token records the source document identity for committed-frame
+//! queries; there is no per-category dirty routing here.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -248,19 +248,14 @@ pub(super) fn install_raf_loop(
 
     let poke = use_one_shot_raf(paint);
 
-    // Webfont finished loading: clear the backend's text-measure memos and
-    // poke the scheduler — cache clears alone never reach a repaint without
-    // waking a currently-idle (self-paused) loop.
+    // Webfont finished loading: the committed frame was laid out with the old
+    // font metrics. A fresh frame re-measures with the loaded font; wake the
+    // demand-driven loop so it repaints.
     let poke_for_fonts = poke.clone();
     let _ = leptos_use::use_event_listener(
         web_sys::EventTarget::from(document().fonts()),
         leptos::ev::Custom::<web_sys::Event>::new("loadingdone"),
         move |_| {
-            canvas_handle.update_value(|slot| {
-                if let Some(handle) = slot.as_mut() {
-                    handle.invalidate();
-                }
-            });
             poke_for_fonts();
         },
     );

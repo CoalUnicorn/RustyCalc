@@ -1094,6 +1094,7 @@ dependencies = [
 [[package]]
 name = "ironcalc"
 version = "0.9.1"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",
@@ -1109,6 +1110,7 @@ dependencies = [
 [[package]]
 name = "ironcalc_base"
 version = "0.9.1"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",

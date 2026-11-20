@@ -12,11 +12,16 @@
 //! (non-reactive). The rAF loop patches it into the request each frame so it
 //! never goes stale (the original marching-ants bug).
 
-use iron_canvas::{FormulaOverlay, OverlayState};
+use iron_canvas::{
+    AreaId, FormulaOverlay, FormulaRefColor, OverlayState, SelectionArea, SelectionKind,
+    SelectionMode, SelectionSnapshot, SelectionTarget, SheetIndex, SheetRef,
+};
 use iron_canvas_core::CellCoord;
+use iron_canvas_core::scene_geometry::GridRange;
+use iron_canvas_core::theme::FORMULA_REF_COLORS;
 use leptos::prelude::*;
 
-use crate::coord::CellArea;
+use crate::coord::{CellArea, LAST_COLUMN, LAST_ROW};
 use crate::input::mouse::{preview_fill_extension, resolved_fill_target};
 use crate::state::{DragState, ModelStore, WorkbookState};
 
@@ -33,17 +38,37 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
         let mut overlays = OverlayState::default();
         let view = model.with_value(|m| m.get_selected_view());
         let source = CellArea::from(view.range).normalized();
-        overlays.selection.push(source.into());
+        let active = CellCoord {
+            row: view.row,
+            col: view.column,
+        };
+        let mut areas = vec![selection_area(AreaId(1), source, active, active)];
         if let DragState::Extending { to_row, to_col } = state.drag.get() {
             let target = resolved_fill_target(model, to_row, to_col);
             if let Some(extension) = preview_fill_extension(source, target) {
-                overlays.selection.push(extension.into());
+                let range: GridRange = extension.into();
+                areas.push(selection_area(AreaId(2), extension, range.last, range.last));
             }
         }
-        overlays.active_cell = Some(CellCoord {
-            row: view.row,
-            col: view.column,
-        });
+        // The frontend derives the selection from the engine view on every
+        // paint, so it has no selection revision of its own. The renderer
+        // validates workbook and sheet identity; the revision is unused.
+        match SelectionSnapshot::new(
+            SheetRef::new(
+                state.workbook_generation.get_value(),
+                SheetIndex::new(view.sheet),
+            ),
+            0,
+            areas,
+            AreaId(1),
+            active,
+            SelectionMode::Normal,
+        ) {
+            Ok(snapshot) => overlays.selection_snapshot = Some(snapshot),
+            Err(error) => web_sys::console::warn_1(
+                &format!("[rustycalc overlay] selection snapshot: {error}").into(),
+            ),
+        }
 
         // Reading editing_cell here subscribes the memo to it. Since the
         // formula analysis derives PartialEq, the memo's PartialEq gate
@@ -62,9 +87,10 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
                     .filter(|(dragged_idx, _)| *dragged_idx == ref_idx)
                     .map_or(reference.sheet_area, |(_, preview)| preview);
                 overlays.formula_references.push(FormulaOverlay {
-                    sheet: area.sheet,
+                    sheet: SheetIndex::new(area.sheet),
                     range: area.area.into(),
-                    color_index: reference.color_idx,
+                    color: FormulaRefColor::new(reference.color_idx % FORMULA_REF_COLORS.len())
+                        .expect("a wrapped palette index is in range"),
                 });
             }
         }
@@ -80,13 +106,37 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
             if range.sheet == view.sheet {
                 let color_index = overlays.formula_references.len();
                 overlays.formula_references.push(FormulaOverlay {
-                    sheet: range.sheet,
+                    sheet: SheetIndex::new(range.sheet),
                     range: range.area.into(),
-                    color_index,
+                    color: FormulaRefColor::new(color_index % FORMULA_REF_COLORS.len())
+                        .expect("a wrapped palette index is in range"),
                 });
             }
         }
 
         overlays
     })
+}
+
+/// Build one checked selection area. The renderer chooses header highlights
+/// and the autofill handle from the kind, so a full row, a full column and the
+/// whole sheet must not degrade to a finite cell block.
+fn selection_area(
+    id: AreaId,
+    range: CellArea,
+    anchor: CellCoord,
+    focus: CellCoord,
+) -> SelectionArea {
+    let range: GridRange = range.into();
+    let full_rows = range.first.col == 1 && range.last.col == LAST_COLUMN;
+    let full_columns = range.first.row == 1 && range.last.row == LAST_ROW;
+    let kind = match (full_rows, full_columns) {
+        (true, true) => SelectionKind::Sheet,
+        (true, false) => SelectionKind::Rows,
+        (false, true) => SelectionKind::Columns,
+        (false, false) => SelectionKind::Cells,
+    };
+    let target = SelectionTarget::new(kind, anchor, focus, range)
+        .expect("engine selection view is a valid checked range");
+    SelectionArea::new(id, target)
 }

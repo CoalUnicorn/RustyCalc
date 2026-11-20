@@ -60,8 +60,8 @@ pub struct WorkbookState {
     /// queries only apply while the frame belongs to this model.
     pub(crate) workbook_generation: StoredValue<u64, LocalStorage>,
     /// Monotonic revision the render loop stamps into each `RenderRequest`.
-    /// Bumped by the subscribe Effect on any event or overlay change; the
-    /// scene session compares it to decide whether to re-prepare the frame.
+    /// Bumped by the subscribe Effect on content-class events; it identifies
+    /// the source document for committed-frame queries.
     pub(crate) render_revision: Split<u64>,
     pub(crate) context_menu: Split<Option<ContextMenuState>>,
     pub(crate) status: Split<Option<StatusMessage>>,
