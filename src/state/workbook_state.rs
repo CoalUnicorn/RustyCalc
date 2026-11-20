@@ -205,11 +205,34 @@ impl WorkbookState {
     //  Event System (delegates to EventBus)
 
     pub fn emit_event(&self, event: SpreadsheetEvent) {
+        self.check_selection_coordinates(&event);
         self.events.emit_event(event);
     }
 
     pub fn emit_events(&self, new_events: impl IntoIterator<Item = SpreadsheetEvent>) {
-        self.events.emit_events(new_events);
+        self.events
+            .emit_events(new_events.into_iter().inspect(|event| {
+                self.check_selection_coordinates(event);
+            }));
+    }
+
+    fn check_selection_coordinates(&self, event: &SpreadsheetEvent) {
+        match event {
+            SpreadsheetEvent::Structure(StructureEvent::DocumentReset) => {
+                self.grid_navigation
+                    .update_value(GridNavigation::discard_selections);
+            }
+            SpreadsheetEvent::Structure(
+                StructureEvent::StructureChanged(_)
+                | StructureEvent::ColumnMoved { .. }
+                | StructureEvent::RowMoved { .. }
+                | StructureEvent::MergedCellsChanged { .. },
+            ) => {
+                self.grid_navigation
+                    .update_value(GridNavigation::discard_active_selection);
+            }
+            _ => {}
+        }
     }
 
     /// Add a color to the recent colors list

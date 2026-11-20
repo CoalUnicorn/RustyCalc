@@ -13,7 +13,8 @@ use crate::state::{EditMode, EditingCell};
 
 use crate::input::action::SpreadsheetAction;
 use iron_canvas_core::navigation::{
-    BindingProfile, Direction, NavigationIntent, NavigationKey, NavigationModifiers,
+    BindingProfile, NavigationIntent, NavigationKey, NavigationModifiers, TraversalAxis,
+    TraversalDirection,
 };
 
 /// Keyboard modifier state at the time of a key event.
@@ -127,9 +128,10 @@ pub fn classify_key(
     // Keep the host's Shift+Enter direction and the shifted forms of Home,
     // End and the page keys. Shared bindings cover the movement itself.
     if key == "Enter" && shift && !ctrl && !alt {
-        return Some(Nav(NavAction::Grid(NavigationIntent::Step(
-            Direction::Down,
-        ))));
+        return Some(Nav(NavAction::Grid(NavigationIntent::Traverse {
+            axis: TraversalAxis::Columns,
+            direction: TraversalDirection::Forward,
+        })));
     }
     if key != "Escape"
         && let Some(intent) = NavigationKey::from_key(key).and_then(|key| {

@@ -9,24 +9,16 @@ use leptos::prelude::*;
 
 use crate::coord::{CellAddress, LAST_COLUMN, LAST_ROW, RefNode, SheetRange, TextRef};
 use crate::input::formula::{is_in_reference_mode, splice_ref};
-use crate::input::nav::{run_grid_command, select_cells};
+use crate::input::nav::{run_grid_command, select_cells, selection_snapshot};
 use crate::model::{FormulaAnalyzer, SheetRoster};
 use crate::state::{DragState, EditMode, ModelStore, StatusMessage, WorkbookState};
+use iron_canvas::SelectionKind;
 use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
-use iron_canvas_navigation::{GridCommand, SelectionReveal};
+use iron_canvas_navigation::{GridCommand, SelectionMode, SelectionReveal};
 
-fn select_header(model: ModelStore, state: WorkbookState, active: CellCoord, range: GridRange) {
+fn select_header(model: ModelStore, state: WorkbookState, command: GridCommand) {
     state.editing_cell.set(None);
-    if let Err(error) = run_grid_command(
-        model,
-        &state,
-        GridCommand::SelectRange {
-            active,
-            range,
-            reveal: SelectionReveal::PreserveViewport,
-        },
-        true,
-    ) {
+    if let Err(error) = run_grid_command(model, &state, command, true) {
         state
             .status
             .set(Some(StatusMessage::Error(error.to_string())));
@@ -39,81 +31,99 @@ pub fn handle_corner_click(model: ModelStore, state: WorkbookState) {
     select_header(
         model,
         state,
-        first,
-        GridRange {
-            first,
-            last: CellCoord {
-                row: LAST_ROW,
-                col: LAST_COLUMN,
+        GridCommand::SelectRange {
+            active: first,
+            range: GridRange {
+                first,
+                last: CellCoord {
+                    row: LAST_ROW,
+                    col: LAST_COLUMN,
+                },
             },
+            reveal: SelectionReveal::PreserveViewport,
         },
     );
 }
 
-/// Select a column or extend from the current column when Shift is held.
+/// Resolve column-header input to a full-column selection.
 pub fn handle_col_header_click(
     ev: &web_sys::MouseEvent,
     col: i32,
     model: ModelStore,
     state: WorkbookState,
 ) {
-    let active = if ev.shift_key() {
-        let view = model.with_value(CellAddress::from_view);
-        CellCoord {
-            row: view.row,
-            col: view.column,
-        }
-    } else {
-        CellCoord { row: 1, col }
-    };
-    select_header(
-        model,
-        state,
-        active,
-        GridRange {
-            first: CellCoord {
-                row: 1,
-                col: active.col.min(col),
-            },
-            last: CellCoord {
-                row: LAST_ROW,
-                col: active.col.max(col),
-            },
-        },
-    );
+    let first = CellCoord { row: 1, col };
+    let last = CellCoord { row: LAST_ROW, col };
+    select_header_strip(ev, model, state, first, last, SelectionKind::Columns);
 }
 
-/// Select a row or extend from the current row when Shift is held.
+/// Resolve row-header input to a full-row selection.
 pub fn handle_row_header_click(
     ev: &web_sys::MouseEvent,
     row: i32,
     model: ModelStore,
     state: WorkbookState,
 ) {
-    let active = if ev.shift_key() {
-        let view = model.with_value(CellAddress::from_view);
-        CellCoord {
-            row: view.row,
-            col: view.column,
+    let first = CellCoord { row, col: 1 };
+    let last = CellCoord {
+        row,
+        col: LAST_COLUMN,
+    };
+    select_header_strip(ev, model, state, first, last, SelectionKind::Rows);
+}
+
+fn select_header_strip(
+    ev: &web_sys::MouseEvent,
+    model: ModelStore,
+    state: WorkbookState,
+    first: CellCoord,
+    last: CellCoord,
+    kind: SelectionKind,
+) {
+    let snapshot = selection_snapshot(model, &state);
+    let mode = snapshot
+        .as_ref()
+        .map_or(SelectionMode::Normal, |s| s.mode());
+    let extend = ev.shift_key() || mode == SelectionMode::Extend;
+    let command = if extend
+        && snapshot
+            .as_ref()
+            .is_some_and(|s| s.active_target().kind() == kind)
+    {
+        GridCommand::ExtendArea { focus: first }
+    } else if !ev.shift_key() && (ev.ctrl_key() || ev.meta_key() || mode == SelectionMode::Add) {
+        GridCommand::AddArea {
+            anchor: first,
+            focus: last,
         }
     } else {
-        CellCoord { row, col: 1 }
+        // Shift from a cell to a header selects full rows or columns.
+        let range = GridRange { first, last };
+        let active = if ev.shift_key() {
+            let view = model.with_value(CellAddress::from_view);
+            CellCoord {
+                row: view.row,
+                col: view.column,
+            }
+        } else {
+            first
+        };
+        GridCommand::SelectRange {
+            active,
+            range: GridRange {
+                first: CellCoord {
+                    row: range.first.row.min(active.row),
+                    col: range.first.col.min(active.col),
+                },
+                last: CellCoord {
+                    row: range.last.row.max(active.row),
+                    col: range.last.col.max(active.col),
+                },
+            },
+            reveal: SelectionReveal::PreserveViewport,
+        }
     };
-    select_header(
-        model,
-        state,
-        active,
-        GridRange {
-            first: CellCoord {
-                row: active.row.min(row),
-                col: 1,
-            },
-            last: CellCoord {
-                row: active.row.max(row),
-                col: LAST_COLUMN,
-            },
-        },
-    );
+    select_header(model, state, command);
 }
 
 /// Click in the cell area: handles point-mode formula entry, autofill handle
@@ -211,7 +221,14 @@ pub fn handle_cell_click(
             to_col: col,
         });
     } else {
-        select_cells(model, &state, CellCoord { row, col }, ev.shift_key(), true);
+        select_cells(
+            model,
+            &state,
+            CellCoord { row, col },
+            ev.shift_key(),
+            ev.ctrl_key() || ev.meta_key(),
+            true,
+        );
         state.drag.set(DragState::Selecting);
     }
     state.editing_cell.set(None);

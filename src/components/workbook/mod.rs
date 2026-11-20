@@ -197,6 +197,10 @@ pub fn Workbook() -> impl IntoView {
                 ev.prevent_default();
             }
             SpreadsheetAction::Cut => {
+                ev.prevent_default();
+                if !crate::input::nav::require_single_area(model, &state) {
+                    return;
+                }
                 copy_to_app_clipboard(model, state, clipboard_store);
                 // Clear the selected range.
                 // Pause evaluation so each set_user_input doesn't trigger a
@@ -221,7 +225,6 @@ pub fn Workbook() -> impl IntoView {
                         affected_sheets: vec![sheet_area.sheet],
                     }),
                 ]);
-                ev.prevent_default();
             }
             SpreadsheetAction::Paste => {
                 if paste_from_clipboard(model, state, clipboard_store) {
@@ -233,6 +236,13 @@ pub fn Workbook() -> impl IntoView {
             // delegating the cancel action itself to execute().
             SpreadsheetAction::Edit(EditAction::Cancel) => {
                 clipboard_store.update_value(|c| *c = None);
+                state.autoscroll.cancel();
+                if edit_ref.is_none() {
+                    let cancel = SpreadsheetAction::Nav(crate::input::nav::NavAction::Grid(
+                        iron_canvas_core::navigation::NavigationIntent::Cancel,
+                    ));
+                    execute(&cancel, model, &state);
+                }
                 execute(&action, model, &state);
                 ev.prevent_default();
             }
@@ -271,6 +281,9 @@ fn copy_to_app_clipboard(
     state: WorkbookState,
     clipboard_store: StoredValue<Option<AppClipboard>, LocalStorage>,
 ) {
+    if !crate::input::nav::require_single_area(model, &state) {
+        return;
+    }
     model.with_value(|m| {
         if let Ok(cb) = m.copy_to_clipboard() {
             let app_cb = match AppClipboard::capture(&cb) {
@@ -308,6 +321,9 @@ fn paste_from_clipboard(
     state: WorkbookState,
     clipboard_store: StoredValue<Option<AppClipboard>, LocalStorage>,
 ) -> bool {
+    if !crate::input::nav::require_single_area(model, &state) {
+        return true;
+    }
     // Internal paste (synchronous) - from within-app Ctrl+C.
     let internal_pasted = {
         let mut pasted = false;
@@ -347,6 +363,9 @@ fn paste_from_clipboard(
                     "Clipboard paste too large: {} bytes (limit {MAX_CLIPBOARD_BYTES})",
                     text.len()
                 ))));
+                return;
+            }
+            if !crate::input::nav::require_single_area(model, &state) {
                 return;
             }
             mutate(model, EvaluationMode::Immediate, |m| {

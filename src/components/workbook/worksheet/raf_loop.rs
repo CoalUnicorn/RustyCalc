@@ -18,7 +18,7 @@ use leptos::prelude::*;
 
 use crate::components::workbook::one_shot_raf::use_one_shot_raf;
 use crate::input::mouse::{CanvasHandle, update_scrolled_drag};
-use crate::input::nav::frame_view;
+use crate::input::nav::{frame_view, selection_snapshot};
 use crate::scene::{SceneHandle, clipboard_range_on_sheet, request_for};
 use crate::state::{ModelStore, WorkbookState};
 use iron_canvas::RevisionToken;
@@ -110,6 +110,9 @@ pub(super) fn install_raf_loop(
 
         // Build the frame request from the live selection/overlay state.
         let mut overlays = state.overlays.get_untracked();
+        // Read after attaching the active sheet so a tab switch paints its
+        // saved areas on the first frame.
+        overlays.selection_snapshot = selection_snapshot(model, &state);
         overlays.clipboard = clipboard_draw.with_value(|opt| {
             opt.as_ref().and_then(|clipboard| {
                 clipboard_range_on_sheet(clipboard.sheet, clipboard.range, sheet)

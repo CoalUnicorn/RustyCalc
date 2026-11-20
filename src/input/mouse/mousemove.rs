@@ -88,7 +88,7 @@ pub(crate) fn update_scrolled_drag(model: ModelStore, state: WorkbookState, icv:
         return;
     };
     match state.drag.get_untracked() {
-        DragState::Selecting => select_cells(model, &state, cell, true, false),
+        DragState::Selecting => select_cells(model, &state, cell, true, false, false),
         DragState::Extending { .. } => state.drag.set(DragState::Extending {
             to_row: cell.row,
             to_col: cell.col,
@@ -332,7 +332,7 @@ pub fn handle_mousemove(
                 });
             }
         }
-        DragState::Selecting => select_cells(model, &state, coord, true, false),
+        DragState::Selecting => select_cells(model, &state, coord, true, false, false),
         DragState::DraggingFormulaRef {
             ref_idx,
             zone,

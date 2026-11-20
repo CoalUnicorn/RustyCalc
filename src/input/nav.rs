@@ -5,8 +5,8 @@ use iron_canvas_core::{
     navigation::{Direction, NavigationIntent},
 };
 use iron_canvas_navigation::{
-    DispatchOutcome, GridCommand, GridInput, NavigationController, Pane, SelectionReveal, SheetId,
-    ViewIdentity,
+    DispatchOutcome, GridCommand, GridInput, NavigationController, Pane, SelectionMode,
+    SelectionReveal, SelectionSnapshot, SheetId, ViewIdentity,
 };
 use ironcalc_base::UserModel;
 use leptos::prelude::*;
@@ -36,6 +36,19 @@ impl GridNavigation {
             view.workbook_id == workbook_id && view.sheet_id == sheet_id
         }) {
             self.active = None;
+        }
+    }
+
+    pub(crate) fn discard_selections(&mut self) {
+        if let Some((identity, _, _)) = self.active {
+            self.controller
+                .discard_workbook_selections(identity.workbook_id);
+        }
+    }
+
+    pub(crate) fn discard_active_selection(&mut self) {
+        if let Some((identity, _, _)) = self.active {
+            self.controller.discard_selection(identity);
         }
     }
 
@@ -126,6 +139,45 @@ pub(crate) fn frame_view(
     })
 }
 
+pub(crate) fn selection_snapshot(
+    model: ModelStore,
+    state: &WorkbookState,
+) -> Option<SelectionSnapshot> {
+    state.grid_navigation.with_value(|navigation| {
+        let (mut identity, _, _) = navigation.active?;
+        model.with_value(|model| {
+            let sheet = model
+                .get_model()
+                .workbook
+                .worksheet(model.get_selected_sheet())
+                .ok()?;
+            identity.sheet_id = SheetId::new(sheet.sheet_id);
+            navigation.controller.selection_snapshot(model, identity)
+        })
+    })
+}
+
+pub(crate) fn check_single_area(
+    model: ModelStore,
+    state: &WorkbookState,
+) -> Result<(), crate::input::error::SingleAreaRequired> {
+    if selection_snapshot(model, state).is_some_and(|snapshot| snapshot.areas().len() > 1) {
+        Err(crate::input::error::SingleAreaRequired)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn require_single_area(model: ModelStore, state: &WorkbookState) -> bool {
+    if let Err(error) = check_single_area(model, state) {
+        state
+            .status
+            .set(Some(crate::state::StatusMessage::Error(error.to_string())));
+        return false;
+    }
+    true
+}
+
 pub(crate) fn collect_grid_events(
     model: ModelStore,
     state: &WorkbookState,
@@ -162,7 +214,9 @@ pub(crate) fn collect_grid_events(
                 GridCommand::Navigate(
                     NavigationIntent::ExtendStep(_) | NavigationIntent::SelectUsedRange,
                 )
-                | GridCommand::SelectRange { .. } => true,
+                | GridCommand::SelectRange { .. }
+                | GridCommand::AddArea { .. }
+                | GridCommand::ExtendArea { .. } => true,
                 GridCommand::Select { anchor, focus, .. } => anchor != focus,
                 _ => false,
             };
@@ -223,27 +277,27 @@ pub(crate) fn select_cells(
     state: &WorkbookState,
     focus: CellCoord,
     extend: bool,
+    add: bool,
     capture_click: bool,
 ) {
-    let anchor = if extend {
-        let address = model.with_value(CellAddress::from_view);
-        CellCoord {
-            row: address.row,
-            col: address.column,
+    let mode = selection_snapshot(model, state).map_or(SelectionMode::Normal, |s| s.mode());
+    let command = if extend {
+        GridCommand::ExtendArea { focus }
+    } else if add || mode == SelectionMode::Add {
+        GridCommand::AddArea {
+            anchor: focus,
+            focus,
         }
+    } else if mode == SelectionMode::Extend {
+        GridCommand::ExtendArea { focus }
     } else {
-        focus
-    };
-    if let Err(error) = run_grid_command(
-        model,
-        state,
         GridCommand::Select {
-            anchor,
+            anchor: focus,
             focus,
             reveal: SelectionReveal::PreserveViewport,
-        },
-        capture_click,
-    ) {
+        }
+    };
+    if let Err(error) = run_grid_command(model, state, command, capture_click) {
         state
             .status
             .set(Some(crate::state::StatusMessage::Error(error.to_string())));

@@ -289,3 +289,50 @@ async fn worksheet_refreshes_selection_after_hiding_a_sheet() {
         Some(iron_canvas_core::CellCoord { row: 5, col: 2 })
     );
 }
+
+#[wasm_bindgen_test]
+async fn multiple_areas_share_the_paint_selection_and_block_single_area_edits() {
+    use crate::input::{
+        edit::{EditAction, execute_edit},
+        format::{FormatAction, execute_format},
+        nav::selection_snapshot,
+        structure::{StructAction, execute_struct},
+    };
+
+    let mut model = empty_model();
+    model.set_user_input(0, 1, 1, "1").unwrap();
+    model.set_user_input(0, 2, 2, "2").unwrap();
+    let fixture = mount_worksheet(model);
+    wait_for_frame(&fixture, 0, 0).await;
+    let previous = fixture.state.committed_frame.get_untracked();
+    let target = CellCoord { row: 2, col: 2 };
+    run_grid_command(
+        fixture.model,
+        &fixture.state,
+        GridCommand::AddArea {
+            anchor: target,
+            focus: target,
+        },
+        false,
+    )
+    .unwrap();
+    wait_for_commit(&fixture, previous).await;
+
+    let selection = selection_snapshot(fixture.model, &fixture.state).unwrap();
+    assert_eq!(selection.areas().len(), 2);
+    assert_eq!(selection.active_cell(), target);
+    assert!(selection.autofill_range().is_none());
+    assert_eq!(
+        fixture.state.overlays.get_untracked().selection_snapshot,
+        Some(selection),
+    );
+
+    assert!(execute_struct(&StructAction::Delete, fixture.model, &fixture.state).is_err());
+    assert!(execute_format(&FormatAction::ToggleBold, fixture.model, &fixture.state).is_err());
+    assert!(execute_edit(&EditAction::EnterEditMode, fixture.model, &fixture.state).is_err());
+    fixture.model.with_value(|model| {
+        assert_eq!(model.get_cell_content(0, 1, 1).unwrap(), "1");
+        assert_eq!(model.get_cell_content(0, 2, 2).unwrap(), "2");
+    });
+    assert!(fixture.state.editing_cell.get_untracked().is_none());
+}

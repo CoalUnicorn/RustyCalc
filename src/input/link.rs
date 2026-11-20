@@ -219,6 +219,7 @@ pub fn execute_link(
     state: &WorkbookState,
     icv: CanvasHandle,
 ) -> Result<(), LinkError> {
+    crate::input::nav::check_single_area(model, state)?;
     let anchor = model.with_value(CellAddress::from_view);
     let area = model.with_value(|m| CellArea::from_view(m).normalized());
     let plan = plan_link_action(

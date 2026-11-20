@@ -38,6 +38,9 @@ pub fn execute_edit(
     model: ModelStore,
     state: &WorkbookState,
 ) -> Result<(), EditError> {
+    if !matches!(action, EditAction::Cancel) {
+        crate::input::nav::check_single_area(model, state)?;
+    }
     match action {
         EditAction::Start(text) => {
             state.emit_event(SpreadsheetEvent::Navigation(

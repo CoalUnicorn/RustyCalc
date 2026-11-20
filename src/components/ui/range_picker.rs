@@ -67,7 +67,9 @@ pub fn RangePickerInput(
         {
             return;
         }
-        if state.range_capture.get_untracked() == Some(target) {
+        if state.range_capture.get_untracked() == Some(target)
+            && crate::input::nav::require_single_area(model, &state)
+        {
             value.set(format.apply(model));
         }
     });
@@ -77,7 +79,7 @@ pub fn RangePickerInput(
     let toggle_arm = move |_: web_sys::MouseEvent| {
         if state.range_capture.get_untracked() == Some(target) {
             state.range_capture.set(None);
-        } else {
+        } else if crate::input::nav::require_single_area(model, &state) {
             state.range_capture.set(Some(target));
         }
     };
