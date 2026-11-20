@@ -157,6 +157,23 @@ pub(crate) fn selection_snapshot(
     })
 }
 
+pub(crate) fn discard_external_selection(model: &UserModel<'_>, state: &WorkbookState) {
+    let Ok(worksheet) = model
+        .get_model()
+        .workbook
+        .worksheet(model.get_selected_sheet())
+    else {
+        return;
+    };
+    let workbook_id = state.workbook_generation.get_value();
+    let sheet_id = SheetId::new(worksheet.sheet_id);
+    state.grid_navigation.update_value(|navigation| {
+        navigation
+            .controller
+            .discard_sheet_selections(workbook_id, sheet_id);
+    });
+}
+
 pub(crate) fn check_single_area(
     model: ModelStore,
     state: &WorkbookState,
