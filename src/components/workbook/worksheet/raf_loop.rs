@@ -19,7 +19,7 @@ use leptos::prelude::*;
 use crate::components::workbook::one_shot_raf::use_one_shot_raf;
 use crate::input::mouse::{CanvasHandle, update_scrolled_drag};
 use crate::input::nav::{frame_view, selection_snapshot};
-use crate::scene::{SceneHandle, clipboard_range_on_sheet, request_for};
+use crate::scene::{SceneHandle, WorkerRender, clipboard_range_on_sheet, request_for};
 use crate::state::{ModelStore, WorkbookState};
 use iron_canvas::RevisionToken;
 use iron_canvas_core::{CanvasSize, CanvasTheme};
@@ -43,6 +43,13 @@ pub(super) fn install_raf_loop(
 ) -> impl Fn() + Clone {
     let theme_cache: Rc<RefCell<Option<CanvasTheme>>> = Rc::new(RefCell::new(None));
 
+    let worker = StoredValue::new_local(None::<WorkerRender>);
+    let font_epoch = StoredValue::new(0_u64);
+    let frame_published = move || {
+        state.committed_frame.update(|n| *n = n.wrapping_add(1));
+        update_scrolled_drag(model, state, canvas_handle);
+    };
+
     let paint = move || -> bool {
         // 1. Ensure a session exists at the canvas's current size/scale. A
         //    DPR change (another monitor) does not fire the resize observer,
@@ -61,10 +68,12 @@ pub(super) fn install_raf_loop(
             let size = CanvasSize { w, h };
             match slot {
                 Some(handle) if handle.size() != size || handle.scale() != dpr => {
-                    if let Err(e) = handle.resize(grid_el, size, dpr) {
-                        web_sys::console::error_1(&format!("[rustycalc scene] resize: {e}").into());
+                    match handle.resize(grid_el, size, dpr) {
+                        Ok(()) => ready = true,
+                        Err(e) => web_sys::console::error_1(
+                            &format!("[rustycalc scene] resize: {e}").into(),
+                        ),
                     }
-                    ready = true;
                 }
                 Some(_) => ready = true,
                 None => match SceneHandle::new(grid_el, size, dpr) {
@@ -90,6 +99,77 @@ pub(super) fn install_raf_loop(
             }
         };
         let workbook_id = state.workbook_generation.get_value();
+
+        let mut published = false;
+        let mut repaint_locally = false;
+        let waiting = worker
+            .try_update_value(|slot| {
+                let Some(renderer) = slot.as_mut() else {
+                    return false;
+                };
+                if renderer.failed() {
+                    *slot = None;
+                    repaint_locally = true;
+                    return false;
+                }
+                if let Some((pending, bitmap)) = renderer.take_frame() {
+                    let frame = pending.candidate.frame();
+                    let current_sheet = model.with_value(|workbook| {
+                        workbook
+                            .get_model()
+                            .workbook
+                            .worksheet(sheet)
+                            .ok()
+                            .map(|s| s.sheet_id)
+                    });
+                    let same_source = frame.revision.workbook_id == workbook_id
+                        && frame.sheet.get() == sheet
+                        && current_sheet == Some(frame.sheet_id.get())
+                        && pending.font_epoch == font_epoch.get_value();
+                    let result = canvas_handle
+                        .try_update_value(|slot| {
+                            let scene = slot.as_mut()?;
+                            if !same_source
+                                || scene.size() != pending.size
+                                || scene.scale() != pending.dpr
+                            {
+                                return None;
+                            }
+                            Some(scene.present(pending.candidate, &bitmap.0))
+                        })
+                        .flatten();
+                    match result {
+                        Some(Ok(())) => {
+                            renderer.confirm_grid(pending.grid_id);
+                            published = true;
+                        }
+                        Some(Err(error)) => {
+                            web_sys::console::warn_1(&error.into());
+                            *slot = None;
+                            repaint_locally = true;
+                        }
+                        None => renderer.invalidate_grid(),
+                    }
+                    return false;
+                }
+                renderer.is_busy()
+            })
+            .unwrap_or(false);
+        if published {
+            frame_published();
+            // Events during a render coalesce. Collect the latest inputs now.
+            return true;
+        }
+        if waiting {
+            return false;
+        }
+        if repaint_locally {
+            canvas_handle.update_value(|slot| {
+                if let Some(scene) = slot {
+                    scene.repaint_locally();
+                }
+            });
+        }
 
         // Resolve the theme from CSS custom properties. Cached because
         //    `getComputedStyle` is expensive and the palette changes only when
@@ -136,19 +216,38 @@ pub(super) fn install_raf_loop(
         request.viewport.scroll = scroll;
         let result = model.with_value(|m| {
             canvas_handle
-                .try_update_value(|slot| match slot.as_mut() {
-                    Some(handle) => handle.render(m, &request).map(|_| ()),
-                    None => Err("scene handle disappeared mid-frame".to_string()),
+                .try_update_value(|slot| {
+                    let handle = slot
+                        .as_mut()
+                        .ok_or_else(|| "scene handle unavailable".to_string())?;
+                    if worker.with_value(|slot| slot.as_ref().is_some_and(WorkerRender::is_ready)) {
+                        let candidate = handle.prepare(m, &request)?;
+                        let mut candidate = Some(candidate);
+                        worker.update_value(|slot| {
+                            if let Some(renderer) = slot.as_mut()
+                                && let Some(frame) = candidate.take()
+                            {
+                                candidate = renderer.submit(
+                                    frame,
+                                    handle.size(),
+                                    handle.scale(),
+                                    font_epoch.get_value(),
+                                );
+                            }
+                        });
+                        match candidate {
+                            Some(candidate) => handle.render_candidate(candidate).map(|()| true),
+                            None => Ok(false),
+                        }
+                    } else {
+                        handle.render(m, &request).map(|_| true)
+                    }
                 })
                 .unwrap_or_else(|| Err("scene handle unavailable".to_string()))
         });
         match result {
-            Ok(()) => {
-                // A commit just changed what is on screen: publish it so hover
-                // state derived from committed link data is revalidated.
-                state.committed_frame.update(|n| *n = n.wrapping_add(1));
-                update_scrolled_drag(model, state, canvas_handle);
-            }
+            Ok(true) => frame_published(),
+            Ok(false) => {}
             Err(e) => {
                 web_sys::console::error_1(&format!("[rustycalc scene] render: {e}").into());
             }
@@ -158,6 +257,22 @@ pub(super) fn install_raf_loop(
     };
 
     let poke = use_one_shot_raf(paint);
+    let wake = poke.clone();
+    match WorkerRender::start(wake) {
+        Ok(renderer) => worker.set_value(Some(renderer)),
+        Err(error) => web_sys::console::warn_1(&error),
+    }
+    on_cleanup(move || {
+        worker.try_update_value(|slot| *slot = None);
+    });
+
+    // The worksheet can be idle when the browser restores its canvas.
+    let poke_on_restore = poke.clone();
+    let _ = leptos_use::use_event_listener(
+        grid_ref,
+        leptos::ev::Custom::<web_sys::Event>::new("contextrestored"),
+        move |_| poke_on_restore(),
+    );
 
     // Webfont finished loading: the committed frame was laid out with the old
     // font metrics. A fresh frame re-measures with the loaded font; wake the
@@ -167,6 +282,16 @@ pub(super) fn install_raf_loop(
         web_sys::EventTarget::from(document().fonts()),
         leptos::ev::Custom::<web_sys::Event>::new("loadingdone"),
         move |_| {
+            font_epoch.update_value(|epoch| *epoch = epoch.wrapping_add(1));
+            worker.update_value(|slot| {
+                // Page-only font faces require local drawing until the
+                // worker can load the same fonts.
+                if document().fonts().size() > 0 {
+                    *slot = None;
+                } else if let Some(renderer) = slot.as_mut() {
+                    renderer.invalidate_grid();
+                }
+            });
             canvas_handle.update_value(|slot| {
                 if let Some(scene) = slot {
                     scene.fonts_changed();

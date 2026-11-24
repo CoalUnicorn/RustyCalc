@@ -6,8 +6,8 @@
 //! no workbook handle is stored.
 
 use iron_canvas::{
-    CanvasSession, DisplayCell, FormulaRefHit, OverlayState, RenderOutcome, RenderRequest,
-    RevisionToken, SheetIndex,
+    CanvasSession, DisplayCell, FormulaRefHit, FrameCandidate, OverlayState, RenderOutcome,
+    RenderRequest, RevisionToken, SheetIndex,
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{
@@ -20,6 +20,9 @@ use ironcalc_base::{UserModel, links::CellLinkView};
 use web_sys::HtmlCanvasElement;
 
 use crate::coord::CellArea;
+
+mod worker_client;
+pub(crate) use worker_client::WorkerRender;
 
 /// Owns the scene session and its Canvas2D backend. Size and scale are fixed
 /// per instance; a resize rebuilds both.
@@ -72,13 +75,47 @@ impl SceneHandle {
         web_sys::console::time_with_label(TIMER_LABEL);
         let result = self.session.render(workbook, request);
         if result.is_ok() {
-            self.committed_context = Some(SceneContext {
-                workbook_id: request.revision.workbook_id,
-                sheet: request.sheet,
-            });
+            self.update_context();
         }
         web_sys::console::time_end_with_label(TIMER_LABEL);
         result.map_err(|e| format!("{e:?}"))
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        workbook: &UserModel<'_>,
+        request: &RenderRequest,
+    ) -> Result<FrameCandidate, String> {
+        self.session
+            .prepare_frame(workbook, request)
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    pub(crate) fn render_candidate(&mut self, candidate: FrameCandidate) -> Result<(), String> {
+        self.session
+            .render_prepared(candidate)
+            .map_err(|error| format!("{error:?}"))?;
+        self.update_context();
+        Ok(())
+    }
+
+    pub(crate) fn present(
+        &mut self,
+        candidate: FrameCandidate,
+        bitmap: &web_sys::ImageBitmap,
+    ) -> Result<(), String> {
+        self.session
+            .present_external_frame(candidate, |backend| backend.present_bitmap(bitmap))
+            .map_err(|error| format!("{error:?}"))?;
+        self.update_context();
+        Ok(())
+    }
+
+    fn update_context(&mut self) {
+        self.committed_context = self.session.committed_frame().map(|frame| SceneContext {
+            workbook_id: frame.revision.workbook_id,
+            sheet: frame.sheet,
+        });
     }
 
     pub fn size(&self) -> CanvasSize {
@@ -153,6 +190,10 @@ impl SceneHandle {
         self.session
             .scrollable_pane(workbook, SheetIndex::new(sheet), width, height)
             .map(Into::into)
+    }
+
+    pub(crate) fn repaint_locally(&mut self) {
+        self.session.invalidate_output();
     }
 
     pub(crate) fn fonts_changed(&mut self) {

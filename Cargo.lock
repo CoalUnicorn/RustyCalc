@@ -1067,6 +1067,7 @@ name = "iron-canvas-core"
 version = "0.1.0-beta.2"
 dependencies = [
  "serde",
+ "serde_json",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
