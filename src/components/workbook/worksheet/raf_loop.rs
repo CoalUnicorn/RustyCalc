@@ -143,8 +143,11 @@ pub(super) fn install_raf_loop(
                             renderer.confirm_grid(pending.grid_id);
                             published = true;
                         }
+                        Some(Err(iron_canvas::RenderError::StaleCandidate)) => {
+                            renderer.invalidate_grid()
+                        }
                         Some(Err(error)) => {
-                            web_sys::console::warn_1(&error.into());
+                            web_sys::console::warn_1(&format!("{error:?}").into());
                             *slot = None;
                             repaint_locally = true;
                         }
@@ -259,7 +262,7 @@ pub(super) fn install_raf_loop(
     let poke = use_one_shot_raf(paint);
     let wake = poke.clone();
     match WorkerRender::start(wake) {
-        Ok(renderer) => worker.set_value(Some(renderer)),
+        Ok(renderer) => worker.set_value(renderer),
         Err(error) => web_sys::console::warn_1(&error),
     }
     on_cleanup(move || {

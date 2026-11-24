@@ -103,10 +103,9 @@ impl SceneHandle {
         &mut self,
         candidate: FrameCandidate,
         bitmap: &web_sys::ImageBitmap,
-    ) -> Result<(), String> {
+    ) -> Result<(), iron_canvas::RenderError<wasm_bindgen::JsValue>> {
         self.session
-            .present_external_frame(candidate, |backend| backend.present_bitmap(bitmap))
-            .map_err(|error| format!("{error:?}"))?;
+            .present_external_frame(candidate, |backend| backend.present_bitmap(bitmap))?;
         self.update_context();
         Ok(())
     }
