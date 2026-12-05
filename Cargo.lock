@@ -1049,7 +1049,7 @@ version = "0.1.0-beta.2"
 dependencies = [
  "iron-canvas-core",
  "iron-canvas-ironcalc",
- "ironcalc_base",
+ "ironcalc_base 0.9.1 (git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80)",
 ]
 
 [[package]]
@@ -1067,6 +1067,7 @@ name = "iron-canvas-core"
 version = "0.1.0-beta.2"
 dependencies = [
  "serde",
+ "serde_json",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
@@ -1078,8 +1079,8 @@ dependencies = [
  "base64",
  "iron-canvas-core",
  "iron-canvas-ironcalc",
- "ironcalc",
- "ironcalc_base",
+ "ironcalc 0.9.1 (git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80)",
+ "ironcalc_base 0.9.1 (git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80)",
  "ttf-parser",
 ]
 
@@ -1088,7 +1089,7 @@ name = "iron-canvas-ironcalc"
 version = "0.1.0-beta.2"
 dependencies = [
  "iron-canvas-core",
- "ironcalc_base",
+ "ironcalc_base 0.9.1 (git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80)",
 ]
 
 [[package]]
@@ -1097,7 +1098,23 @@ version = "0.9.1"
 dependencies = [
  "bitcode",
  "chrono",
- "ironcalc_base",
+ "ironcalc_base 0.9.1",
+ "itertools 0.15.0",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "zip",
+]
+
+[[package]]
+name = "ironcalc"
+version = "0.9.1"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
+dependencies = [
+ "bitcode",
+ "chrono",
+ "ironcalc_base 0.9.1 (git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80)",
  "itertools 0.15.0",
  "quick-xml",
  "serde",
@@ -1109,6 +1126,25 @@ dependencies = [
 [[package]]
 name = "ironcalc_base"
 version = "0.9.1"
+dependencies = [
+ "bitcode",
+ "chrono",
+ "chrono-tz",
+ "csv",
+ "js-sys",
+ "rand",
+ "regex",
+ "regex-lite",
+ "ryu",
+ "serde",
+ "statrs",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "ironcalc_base"
+version = "0.9.1"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",
@@ -1828,8 +1864,8 @@ dependencies = [
  "iron-canvas-core",
  "iron-canvas-export",
  "iron-canvas-ironcalc",
- "ironcalc",
- "ironcalc_base",
+ "ironcalc 0.9.1",
+ "ironcalc_base 0.9.1",
  "js-sys",
  "leptos",
  "leptos-use",
