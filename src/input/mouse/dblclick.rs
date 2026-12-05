@@ -28,6 +28,10 @@ pub fn handle_dblclick(
     if let Some(target) =
         with_canvas(icv, model, state, |h| h.resize_target(point, HIT_ZONE)).flatten()
     {
+        if !crate::input::nav::require_single_area(model, &state) {
+            ev.prevent_default();
+            return;
+        }
         // Excel-style auto-fit: scan the whole used range (not just the
         // painted viewport), and when the boundary sits inside a full-header
         // multi-selection, fit every selected column/row to its OWN content.
@@ -99,8 +103,8 @@ pub fn handle_dblclick(
         Some(GridHit::Cell(_))
     );
     let near_handle =
-        with_canvas(icv, model, state, |h| autofill_hit(h, model, point)).unwrap_or(false);
-    if !(cell || near_handle) {
+        with_canvas(icv, model, state, |h| autofill_hit(h, model, state, point)).unwrap_or(false);
+    if !(cell || near_handle) || !crate::input::nav::require_single_area(model, &state) {
         return;
     }
     model.with_value(|m| {

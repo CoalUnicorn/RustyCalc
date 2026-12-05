@@ -67,7 +67,7 @@ pub fn NamedRangeForm() -> impl IntoView {
     let toggle_nr_arm = move |_: web_sys::MouseEvent| {
         if state.range_capture.get_untracked() == Some(RangeCaptureTarget::NamedRange) {
             state.range_capture.set(None);
-        } else {
+        } else if crate::input::nav::require_single_area(model, &state) {
             state
                 .range_capture
                 .set(Some(RangeCaptureTarget::NamedRange));
@@ -76,8 +76,18 @@ pub fn NamedRangeForm() -> impl IntoView {
 
     Effect::new(move |_| {
         // Subscribe to the navigation bus — selection changes are the trigger.
-        let _ = state.events.navigation.get();
-        if state.range_capture.get_untracked() != Some(RangeCaptureTarget::NamedRange) {
+        if !state
+            .events
+            .navigation
+            .get()
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
+        {
+            return;
+        }
+        if state.range_capture.get_untracked() != Some(RangeCaptureTarget::NamedRange)
+            || !crate::input::nav::require_single_area(model, &state)
+        {
             return;
         }
         // Only meaningful while a row is being edited.

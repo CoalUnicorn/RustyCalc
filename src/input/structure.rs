@@ -88,6 +88,22 @@ pub fn execute_struct(
     model: ModelStore,
     state: &WorkbookState,
 ) -> Result<(), StructError> {
+    if matches!(
+        action,
+        StructAction::Delete
+            | StructAction::ClearAll
+            | StructAction::InsertRows
+            | StructAction::InsertColumns
+            | StructAction::DeleteRows
+            | StructAction::DeleteColumns
+            | StructAction::MergeCells
+            | StructAction::MergeCellsCenter
+            | StructAction::MergeCellsAcross
+            | StructAction::MergeCellsDown
+            | StructAction::UnmergeCells
+    ) {
+        crate::input::nav::check_single_area(model, state)?;
+    }
     match action {
         StructAction::Delete => {
             let sheet_area = model.with_value(SheetRange::from_view);

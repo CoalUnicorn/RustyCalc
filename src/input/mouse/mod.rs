@@ -37,6 +37,7 @@ pub(crate) use cursor_hint::{clear_hover, revalidate_hover};
 pub use dblclick::handle_dblclick;
 pub use mousedown::handle_mousedown;
 pub use mousemove::handle_mousemove;
+pub(crate) use mousemove::update_scrolled_drag;
 pub use mouseup::handle_mouseup;
 pub use wheel::handle_wheel;
 
@@ -47,22 +48,28 @@ pub use wheel::handle_wheel;
 pub type CanvasHandle = StoredValue<Option<SceneHandle>, LocalStorage>;
 
 /// Read a value from the canvas handle. Returns `None` until both
-/// `<canvas>` elements mount and the lazy rAF construction runs.
+/// the canvas mounts and the render loop creates its session.
 pub(crate) fn with_canvas<R>(
     handle: CanvasHandle,
     model: ModelStore,
     state: WorkbookState,
     f: impl FnOnce(&SceneHandle) -> R,
 ) -> Option<R> {
-    let (sheet, workbook_id) = model.with_value(|m| {
-        (
-            m.get_selected_view().sheet,
-            state.workbook_generation.get_value(),
-        )
-    });
+    let (sheet, sheet_id) = model.with_value(|model| {
+        let sheet = model.get_selected_sheet();
+        let worksheet = model.get_model().workbook.worksheet(sheet).ok()?;
+        Some((
+            sheet,
+            iron_canvas_ironcalc::SheetId::new(worksheet.sheet_id),
+        ))
+    })?;
+    let workbook_id = state.workbook_generation.get_value();
     handle.with_value(|slot| {
         slot.as_ref()
-            .filter(|scene| scene.matches_context(sheet, workbook_id))
+            .filter(|scene| {
+                scene.matches_context(sheet, workbook_id)
+                    && scene.committed_sheet_id() == Some(sheet_id)
+            })
             .map(f)
     })
 }

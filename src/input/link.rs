@@ -15,7 +15,7 @@ use crate::coord::{CellAddress, CellArea, SheetRange};
 use crate::events::{ContentEvent, NavigationEvent, SpreadsheetEvent};
 use crate::input::error::LinkError;
 use crate::input::mouse::{CanvasHandle, with_canvas};
-use crate::model::{EvaluationMode, FormulaAnalyzer, Navigator, try_mutate};
+use crate::model::{EvaluationMode, FormulaAnalyzer, try_mutate};
 use crate::state::{ModelStore, WorkbookState};
 
 use iron_canvas_core::Point;
@@ -219,6 +219,7 @@ pub fn execute_link(
     state: &WorkbookState,
     icv: CanvasHandle,
 ) -> Result<(), LinkError> {
+    crate::input::nav::check_single_area(model, state)?;
     let anchor = model.with_value(CellAddress::from_view);
     let area = model.with_value(|m| CellArea::from_view(m).normalized());
     let plan = plan_link_action(
@@ -339,41 +340,26 @@ fn navigate_internal(
     location: &str,
 ) -> Result<(), LinkError> {
     let anchor = model.with_value(CellAddress::from_view);
-    let from_sheet = anchor.sheet;
     let Some(sheet_area) = model.with_value(|m| resolve_internal_location(m, location, anchor))
     else {
         return Err(LinkError::Refused(format!(
             "\"{location}\" does not resolve to a cell reference"
         )));
     };
-
-    try_mutate(
+    crate::input::sheet::select_sheet(sheet_area.sheet, model, state)
+        .map_err(|error| LinkError::Engine(error.to_string()))?;
+    let range: iron_canvas_core::scene_geometry::GridRange = sheet_area.area.into();
+    crate::input::nav::run_grid_command(
         model,
-        EvaluationMode::Deferred,
-        |m| -> Result<(), LinkError> {
-            // The sheet first: `set_selected_area` resolves against the sheet that
-            // is selected when it runs.
-            m.set_selected_sheet(sheet_area.sheet)
-                .map_err(LinkError::Engine)?;
-            m.set_selected_area(sheet_area.area);
-            Ok(())
+        state,
+        iron_canvas_navigation::GridCommand::SelectRange {
+            active: range.first,
+            range,
+            reveal: iron_canvas_navigation::SelectionReveal::RevealFocus,
         },
-    )?;
-
-    state.scroll_into_view.set_value(true);
-    let mut events = Vec::new();
-    if sheet_area.sheet != from_sheet {
-        events.push(SpreadsheetEvent::Navigation(
-            NavigationEvent::ActiveSheetChanged {
-                from_sheet,
-                to_sheet: sheet_area.sheet,
-            },
-        ));
-    }
-    events.push(SpreadsheetEvent::Navigation(
-        NavigationEvent::SelectionRangeChanged { sheet_area },
-    ));
-    state.emit_events(events);
+        false,
+    )
+    .map_err(|error| LinkError::Engine(error.to_string()))?;
     Ok(())
 }
 

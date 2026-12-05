@@ -56,13 +56,10 @@ pub(super) fn install_subscribe_effect(
             theme_dirty.set_value(true);
         }
         // Publish the paint payload every time; the rAF loop stamps it into the
-        // next request. Only *content-class* events advance the revision: the
-        // session re-prepares when the revision moves, so a content edit must
-        // move it, while a nav/overlay change is already distinguished by the
-        // request's viewport/overlays and reuses prepared content (M3's
-        // overlay-only path). A theme change is distinguished by the request
-        // theme. Matches the legacy dirty routing (content = row damage,
-        // structure/format = full repaint, nav = overlay-only).
+        // next request. Every request prepares a fresh frame, so the revision
+        // does not gate preparation. It records the source document identity
+        // for committed-frame queries: content, structure and format events
+        // change it; navigation, selection and theme changes do not.
         state.overlays.set(overlay.clone());
         if has_content || has_structure || has_format {
             state

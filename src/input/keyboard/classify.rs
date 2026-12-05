@@ -12,6 +12,10 @@ use crate::model::ArrowKey;
 use crate::state::{EditMode, EditingCell};
 
 use crate::input::action::SpreadsheetAction;
+use iron_canvas_core::navigation::{
+    BindingProfile, NavigationIntent, NavigationKey, NavigationModifiers, TraversalAxis,
+    TraversalDirection,
+};
 
 /// Keyboard modifier state at the time of a key event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,7 +78,6 @@ pub fn classify_key(
         match key.to_lowercase().as_str() {
             "z" => return Some(Structure(StructAction::Undo)),
             "y" => return Some(Structure(StructAction::Redo)),
-            "a" => return Some(Nav(NavAction::SelectAll)),
             "b" => return Some(Format(FormatAction::ToggleBold)),
             "i" => return Some(Format(FormatAction::ToggleItalic)),
             "u" => return Some(Format(FormatAction::ToggleUnderline)),
@@ -83,16 +86,9 @@ pub fn classify_key(
             "v" => return Some(Paste),
             _ => {}
         }
-        return match key {
-            "Home" => Some(Nav(NavAction::JumpToA1)),
-            "End" => Some(Nav(NavAction::JumpToLastCell)),
-            "ArrowRight" => Some(Nav(NavAction::Edge(Right))),
-            "ArrowLeft" => Some(Nav(NavAction::Edge(Left))),
-            "ArrowUp" => Some(Nav(NavAction::Edge(Up))),
-            "ArrowDown" => Some(Nav(NavAction::Edge(Down))),
-            "-" => Some(Structure(StructAction::DeleteRows)),
-            _ => None,
-        };
+        if key == "-" {
+            return Some(Structure(StructAction::DeleteRows));
+        }
     }
 
     // Ctrl+Alt (no shift): delete columns.
@@ -129,24 +125,35 @@ pub fn classify_key(
         };
     }
 
-    // Shift-only (no ctrl, no alt): extend selection.
-    // Only known navigation keys with Shift are consumed here.
-    // Shift+letter (e.g., Shift+A = "A") and other printable combos
-    // fall through to the is_printable check below so they start a
-    // cell edit with the capital letter.
-    if shift
-        && !ctrl
-        && !alt
-        && let Some(action) = match key {
-            "ArrowRight" => Some(Nav(NavAction::ExpandSelection(Right))),
-            "ArrowLeft" => Some(Nav(NavAction::ExpandSelection(Left))),
-            "ArrowUp" => Some(Nav(NavAction::ExpandSelection(Up))),
-            "ArrowDown" => Some(Nav(NavAction::ExpandSelection(Down))),
-            "Tab" => Some(Nav(NavAction::Arrow(Left))),
-            _ => None,
-        }
+    // Keep the host's Shift+Enter direction and the shifted forms of Home,
+    // End and the page keys. Shared bindings cover the movement itself.
+    if key == "Enter" && shift && !ctrl && !alt {
+        return Some(Nav(NavAction::Grid(NavigationIntent::Traverse {
+            axis: TraversalAxis::Columns,
+            direction: TraversalDirection::Forward,
+        })));
+    }
+    if key != "Escape"
+        && let Some(intent) = NavigationKey::from_key(key).and_then(|key| {
+            key.classify(
+                NavigationModifiers {
+                    primary: ctrl,
+                    shift: shift
+                        && !matches!(
+                            key,
+                            NavigationKey::Home
+                                | NavigationKey::End
+                                | NavigationKey::PageUp
+                                | NavigationKey::PageDown
+                        ),
+                    alt,
+                    alt_graph: false,
+                },
+                BindingProfile::Basic,
+            )
+        })
     {
-        return Some(action);
+        return Some(Nav(NavAction::Grid(intent)));
     }
 
     // Any remaining modifier combination is not handled here.
@@ -156,14 +163,6 @@ pub fn classify_key(
 
     // Plain keys - no modifiers.
     match key {
-        "ArrowRight" | "Tab" => Some(Nav(NavAction::Arrow(Right))),
-        "ArrowLeft" => Some(Nav(NavAction::Arrow(Left))),
-        "ArrowDown" | "Enter" => Some(Nav(NavAction::Arrow(Down))),
-        "ArrowUp" => Some(Nav(NavAction::Arrow(Up))),
-        "PageDown" => Some(Nav(NavAction::PageDown)),
-        "PageUp" => Some(Nav(NavAction::PageUp)),
-        "Home" => Some(Nav(NavAction::RowHome)),
-        "End" => Some(Nav(NavAction::RowEnd)),
         "Delete" => Some(Structure(StructAction::Delete)),
         "Escape" => Some(Edit(EditAction::Cancel)),
         "F2" => Some(Edit(EditAction::EnterEditMode)),

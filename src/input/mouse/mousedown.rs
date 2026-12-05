@@ -42,7 +42,11 @@ pub fn handle_mousedown(
     if let Some(target) =
         with_canvas(icv, model, state, |h| h.resize_target(point, HIT_ZONE)).flatten()
     {
-        let area = model.with_value(|m| CellArea::from_view(m));
+        if !crate::input::nav::require_single_area(model, &state) {
+            ev.prevent_default();
+            return;
+        }
+        let area = model.with_value(CellArea::from_view);
         match target {
             GridResize::Column(col) => {
                 let span = full_header_span(area, col, Axis::Col);
@@ -91,8 +95,9 @@ pub fn handle_mousedown(
             // The autofill handle is not a hit-test class in the scene
             // geometry: the host derives it from the selection's
             // bottom-right corner square.
-            let near_handle =
-                with_canvas(icv, model, state, |h| autofill_hit(h, model, point)).unwrap_or(false);
+            let near_handle = !(ev.shift_key() || ev.ctrl_key() || ev.meta_key())
+                && with_canvas(icv, model, state, |h| autofill_hit(h, model, state, point))
+                    .unwrap_or(false);
             if near_handle {
                 handle_cell_click(&ev, coord.row, coord.col, true, model, state);
                 ev.prevent_default();

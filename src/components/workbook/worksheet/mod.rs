@@ -44,10 +44,11 @@ pub fn Worksheet() -> impl IntoView {
     // inside the same effect batch as the toggle would race the attribute
     // write and yield stale values.
     let theme_dirty: StoredValue<bool> = StoredValue::new(false);
+    let state = expect_context::<WorkbookState>();
     on_cleanup(move || {
+        state.autoscroll.cancel();
         canvas_handle.update_value(|slot| *slot = None);
     });
-    let state = expect_context::<WorkbookState>();
     let model = expect_context::<ModelStore>();
 
     // ResizeObserver: re-render when the container changes size. Leptos
@@ -155,7 +156,20 @@ pub fn Worksheet() -> impl IntoView {
         handle_contextmenu(ev, model, state, canvas_handle);
     };
 
-    // wheel: scroll with delta-magnitude awareness.
+    // Leaving the canvas during a drag still ends the edge timer on release.
+    let cancel_drag = move || {
+        state.autoscroll.cancel();
+        if !matches!(
+            state.drag.get_untracked(),
+            DragState::Idle | DragState::Pointing { .. }
+        ) {
+            state.drag.set(DragState::Idle);
+        }
+    };
+    let _ = leptos_use::use_event_listener(window(), leptos::ev::mouseup, move |_| cancel_drag());
+    let _ = leptos_use::use_event_listener(window(), leptos::ev::blur, move |_| cancel_drag());
+
+    // Convert wheel deltas in the input handler.
     let on_wheel = move |ev: web_sys::WheelEvent| {
         handle_wheel(ev, model, state);
     };
