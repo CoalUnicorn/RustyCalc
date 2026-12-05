@@ -25,7 +25,14 @@ pub fn handle_contextmenu(
         y: ev.offset_y(),
     };
 
-    let target = match with_canvas(icv, model, state, |h| h.hit_test(point)).flatten() {
+    let hit = with_canvas(icv, model, state, |h| h.hit_test(point)).flatten();
+    if matches!(hit, Some(GridHit::ColumnHeader(_) | GridHit::RowHeader(_)))
+        && !crate::input::nav::require_single_area(model, &state)
+    {
+        ev.prevent_default();
+        return;
+    }
+    let target = match hit {
         Some(GridHit::ColumnHeader(col)) => Some(model.with_value(|m| {
             let area = CellArea::from_view(m);
             let (first, last) = full_header_span(area, col, Axis::Col);

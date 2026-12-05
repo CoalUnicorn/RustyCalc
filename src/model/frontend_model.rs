@@ -1,13 +1,11 @@
-use ironcalc_base::{
-    UserModel, expressions::types::Area, types::HorizontalAlignment, worksheet::NavigationDirection,
-};
+use ironcalc_base::{UserModel, expressions::types::Area, types::HorizontalAlignment};
 
 use crate::coord::SheetRange;
 use crate::model::frontend_types::*;
 use crate::model::style_types::BorderWeight;
 use crate::state::ModelStore;
 use crate::{
-    coord::{CellAddress, CellArea, DefinedName, LAST_COLUMN, LAST_ROW},
+    coord::{CellAddress, CellArea, DefinedName},
     input::formula::{FormulaAnalysis, analyze_formula},
 };
 
@@ -167,50 +165,8 @@ pub trait SheetRoster {
     fn get_sheet_names(&self) -> Vec<(u32, String)>;
 }
 
-/// Active-cell / selection mutation. Infallible: invalid coordinates are clamped.
+/// Restore selection after a tiled paste.
 pub trait Navigator {
-    /// Move the active cell one step. No-op at sheet edges.
-    fn nav_arrow(&mut self, dir: ArrowKey);
-
-    /// Move one page up or down.
-    fn nav_page(&mut self, dir: PageDir);
-
-    /// Set active cell. Coordinates clamped to valid range - never fails.
-    fn nav_set_cell(&mut self, row: i32, col: i32);
-
-    /// Select an entire column (header click).
-    fn nav_select_column(&mut self, col: i32);
-
-    /// Select an entire row (header click).
-    fn nav_select_row(&mut self, row: i32);
-
-    /// Select the whole sheet (Ctrl+A).
-    fn nav_select_all(&mut self);
-
-    /// Extend selection during mouse drag.
-    fn nav_extend_selection(&mut self, row: i32, col: i32);
-
-    /// Shift+click on a column header: extend the full-column selection from
-    /// the anchor column to `col`, without scrolling to LAST_ROW.
-    fn nav_extend_column_selection(&mut self, col: i32);
-
-    /// Shift+click on a row header: extend the full-row selection from the
-    /// anchor row to `row`, without scrolling to LAST_COLUMN.
-    fn nav_extend_row_selection(&mut self, row: i32);
-
-    /// Jump to the edge of the current data region (Ctrl+Arrow).
-    fn nav_to_edge(&mut self, dir: ArrowKey);
-
-    /// Select a rectangular range with the active cell at `(row, col)`.
-    /// Coordinates are clamped to valid bounds.
-    fn nav_select_range(&mut self, area: CellArea);
-
-    /// Expand selection by one cell (Shift+Arrow).
-    fn nav_expand_selection(&mut self, dir: ArrowKey);
-
-    /// Move to column 1 of the current row (Home key).
-    fn nav_home_row(&mut self);
-
     /// Set the selection to `area` (clamped to valid bounds).
     fn set_selected_area(&mut self, area: CellArea);
 }
@@ -429,121 +385,6 @@ impl SheetRoster for UserModel<'_> {
 }
 
 impl Navigator for UserModel<'_> {
-    fn nav_arrow(&mut self, dir: ArrowKey) {
-        let _ = match dir {
-            ArrowKey::Up => self.on_arrow_up(),
-            ArrowKey::Down => self.on_arrow_down(),
-            ArrowKey::Left => self.on_arrow_left(),
-            ArrowKey::Right => self.on_arrow_right(),
-        };
-    }
-
-    fn nav_page(&mut self, dir: PageDir) {
-        let _ = match dir {
-            PageDir::Up => self.on_page_up(),
-            PageDir::Down => self.on_page_down(),
-        };
-    }
-
-    fn nav_set_cell(&mut self, row: i32, col: i32) {
-        let row = row.clamp(1, LAST_ROW);
-        let col = col.clamp(1, LAST_COLUMN);
-        log_nav_err(self.set_selected_cell(row, col), "nav_set_cell");
-    }
-
-    fn nav_select_column(&mut self, col: i32) {
-        log_nav_err(self.set_selected_cell(1, col), "nav_select_column");
-        log_nav_err(
-            self.set_selected_range(1, col, LAST_ROW, col),
-            "nav_select_column_range",
-        );
-    }
-
-    fn nav_select_row(&mut self, row: i32) {
-        log_nav_err(self.set_selected_cell(row, 1), "nav_select_row");
-        log_nav_err(
-            self.set_selected_range(row, 1, row, LAST_COLUMN),
-            "nav_select_row_range",
-        );
-    }
-
-    fn nav_select_all(&mut self) {
-        log_nav_err(self.set_selected_cell(1, 1), "nav_select_all");
-        log_nav_err(
-            self.set_selected_range(1, 1, LAST_ROW, LAST_COLUMN),
-            "nav_select_all_range",
-        );
-    }
-
-    fn nav_extend_selection(&mut self, row: i32, col: i32) {
-        let _ = self.on_area_selecting(row, col);
-    }
-
-    fn nav_extend_column_selection(&mut self, col: i32) {
-        let view = self.get_selected_view();
-        let anchor = view.column;
-        let (c1, c2) = if anchor <= col {
-            (anchor, col)
-        } else {
-            (col, anchor)
-        };
-        log_nav_err(
-            self.set_selected_range(1, c1, LAST_ROW, c2),
-            "nav_extend_col",
-        );
-    }
-
-    fn nav_extend_row_selection(&mut self, row: i32) {
-        let view = self.get_selected_view();
-        let anchor = view.row;
-        let (r1, r2) = if anchor <= row {
-            (anchor, row)
-        } else {
-            (row, anchor)
-        };
-        log_nav_err(
-            self.set_selected_range(r1, 1, r2, LAST_COLUMN),
-            "nav_extend_row",
-        );
-    }
-
-    fn nav_to_edge(&mut self, dir: ArrowKey) {
-        let nd = match dir {
-            ArrowKey::Up => NavigationDirection::Up,
-            ArrowKey::Down => NavigationDirection::Down,
-            ArrowKey::Left => NavigationDirection::Left,
-            ArrowKey::Right => NavigationDirection::Right,
-        };
-        let _ = self.on_navigate_to_edge_in_direction(nd);
-    }
-
-    fn nav_select_range(&mut self, area: CellArea) {
-        let row = area.r1.clamp(1, LAST_ROW);
-        let col = area.c1.clamp(1, LAST_COLUMN);
-        let row2 = area.r2.clamp(1, LAST_ROW);
-        let col2 = area.c2.clamp(1, LAST_COLUMN);
-        log_nav_err(self.set_selected_cell(row, col), "nav_select_range");
-        log_nav_err(
-            self.set_selected_range(row, col, row2, col2),
-            "nav_select_range_area",
-        );
-    }
-
-    fn nav_expand_selection(&mut self, dir: ArrowKey) {
-        let key = match dir {
-            ArrowKey::Up => "ArrowUp",
-            ArrowKey::Down => "ArrowDown",
-            ArrowKey::Left => "ArrowLeft",
-            ArrowKey::Right => "ArrowRight",
-        };
-        let _ = self.on_expand_selected_range(key);
-    }
-
-    fn nav_home_row(&mut self) {
-        let row = self.get_selected_view().row;
-        log_nav_err(self.set_selected_cell(row, 1), "nav_home_row");
-    }
-
     fn set_selected_area(&mut self, area: CellArea) {
         log_nav_err(
             self.set_selected_cell(area.r1, area.c1),

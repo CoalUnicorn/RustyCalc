@@ -21,7 +21,9 @@ pub fn handle_mouseup(_ev: web_sys::MouseEvent, model: ModelStore, state: Workbo
         commit_formula_ref_drag(ref_idx, preview, model, state);
     }
 
-    if let DragState::Extending { to_row, to_col } = state.drag.get_untracked() {
+    if let DragState::Extending { to_row, to_col } = state.drag.get_untracked()
+        && crate::input::nav::require_single_area(model, &state)
+    {
         // The same normalization the ghost used: submitting the raw pointer cell
         // would ask the engine for an extent the preview never showed, and a
         // target inside a merge is rejected outright.

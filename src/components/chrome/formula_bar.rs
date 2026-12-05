@@ -69,6 +69,10 @@ pub fn FormulaBar() -> impl IntoView {
     // Start an edit session with FormulaBar focus (so CellEditor doesn't
     // steal focus back), or switch focus if already editing.
     let on_focus = move |_: web_sys::FocusEvent| {
+        if !crate::input::nav::require_single_area(model, &state) {
+            crate::util::refocus_workbook();
+            return;
+        }
         if state.editing_cell.get_untracked().is_some() {
             state.editing_cell.update(|cell| {
                 if let Some(c) = cell {

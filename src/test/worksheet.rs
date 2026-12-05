@@ -3,11 +3,13 @@ use std::rc::Rc;
 
 use crate::components::workbook::worksheet::Worksheet;
 use crate::coord::CellAddress;
-use crate::events::{EventBus, FormatEvent, NavigationEvent, SpreadsheetEvent, StructureEvent};
+use crate::events::{EventBus, FormatEvent, SpreadsheetEvent, StructureEvent};
 use crate::input::mouse::{CanvasHandle, with_canvas};
+use crate::input::{nav::run_grid_command, sheet::select_sheet};
 use crate::model::AppClipboard;
-use crate::scene::SceneHandle;
 use crate::state::{ModelStore, WorkbookState};
+use iron_canvas_core::CellCoord;
+use iron_canvas_navigation::{GridCommand, SelectionReveal};
 use ironcalc_base::UserModel;
 use leptos::mount::{UnmountHandle, mount_to};
 use leptos::prelude::*;
@@ -45,7 +47,7 @@ fn mount_worksheet(model: UserModel<'static>) -> MountedWorksheet {
     let unmount: UnmountHandle<_> = mount_to(host, move || {
         let state = WorkbookState::new(EventBus::new());
         let model = StoredValue::new_local(model);
-        let canvas: CanvasHandle = StoredValue::new_local(None::<SceneHandle>);
+        let canvas = state.canvas_handle;
         let clipboard: StoredValue<Option<AppClipboard>, LocalStorage> =
             StoredValue::new_local(None);
 
@@ -100,30 +102,29 @@ async fn wait_for_commit(fixture: &MountedWorksheet, previous: u64) {
 }
 
 #[wasm_bindgen_test]
-async fn worksheet_keeps_the_live_origin_after_edge_scroll() {
+async fn worksheet_scrolls_without_changing_selection() {
     let fixture = mount_worksheet(empty_model());
     wait_for_frame(&fixture, 0, 0).await;
 
     let previous_commit = fixture.state.committed_frame.get_untracked();
-    fixture.model.update_value(|model| {
-        model
-            .set_top_left_visible_cell(25, 2)
-            .expect("set edge-scroll origin");
-    });
-    fixture.state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::ViewportScrolled {
-            sheet: 0,
-            top_row: 25,
-            left_col: 2,
+    let selection = fixture.model.with_value(|model| model.get_selected_cell());
+    let moved = run_grid_command(
+        fixture.model,
+        &fixture.state,
+        GridCommand::Scroll {
+            dx: 100.0,
+            dy: 610.0,
         },
-    ));
+        false,
+    )
+    .expect("scroll command");
+    assert!(moved);
     wait_for_commit(&fixture, previous_commit).await;
-
-    let origin = fixture.model.with_value(|model| {
+    fixture.model.with_value(|model| {
         let view = model.get_selected_view();
-        (view.top_row, view.left_column)
+        assert!(view.top_row > 1 && view.left_column > 1);
+        assert_eq!(model.get_selected_cell(), selection);
     });
-    assert_eq!(origin, (25, 2));
 }
 
 #[wasm_bindgen_test]
@@ -148,58 +149,73 @@ async fn worksheet_ignores_geometry_from_the_previous_sheet() {
 }
 
 #[wasm_bindgen_test]
-async fn worksheet_keeps_scroll_request_until_new_sheet_geometry_commits() {
+async fn worksheet_reveals_a_cell_before_the_first_frame_of_a_new_sheet() {
     let mut model = empty_model();
     model.new_sheet().expect("add second sheet");
     model.set_selected_sheet(0).expect("select first sheet");
     let fixture = mount_worksheet(model);
     wait_for_frame(&fixture, 0, 0).await;
 
-    fixture.model.update_value(|model| {
-        model.set_selected_sheet(1).expect("select second sheet");
-        model
-            .set_selected_cell(100, 1)
-            .expect("select a cell outside the current viewport");
-        model
-            .set_top_left_visible_cell(1, 1)
-            .expect("keep the second sheet at its initial origin");
-    });
-    fixture.state.scroll_into_view.set_value(true);
-    fixture.state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::ActiveSheetChanged {
-            from_sheet: 0,
-            to_sheet: 1,
+    select_sheet(1, fixture.model, &fixture.state).expect("select second sheet");
+    let target = CellCoord { row: 100, col: 1 };
+    let moved = run_grid_command(
+        fixture.model,
+        &fixture.state,
+        GridCommand::Select {
+            anchor: target,
+            focus: target,
+            reveal: SelectionReveal::RevealFocus,
         },
-    ));
+        false,
+    )
+    .expect("reveal on newly selected sheet");
+    assert!(moved);
+    assert!(
+        fixture
+            .model
+            .with_value(|model| model.get_selected_view().top_row)
+            > 1
+    );
 
-    let mut cell_is_visible = false;
-    for _ in 0..8 {
-        next_frame().await;
-        cell_is_visible = with_canvas(fixture.canvas, fixture.model, fixture.state, |scene| {
+    wait_for_frame(&fixture, 1, 0).await;
+    assert!(
+        with_canvas(fixture.canvas, fixture.model, fixture.state, |scene| {
             scene.cell_rect(100, 1).is_some()
         })
-        .unwrap_or(false);
-        if cell_is_visible && !fixture.state.scroll_into_view.get_value() {
-            break;
-        }
-    }
+        .unwrap_or(false)
+    );
+}
 
-    assert!(
-        cell_is_visible,
-        "the active cell must enter the committed viewport"
-    );
-    assert!(
-        !fixture.state.scroll_into_view.get_value(),
-        "the scroll request completes after matching geometry commits"
-    );
-    let origin = fixture.model.with_value(|model| {
-        let view = model.get_selected_view();
-        (view.top_row, view.left_column)
-    });
-    assert!(
-        origin.0 > 1,
-        "the viewport must scroll down to the active cell"
-    );
+#[wasm_bindgen_test]
+async fn worksheet_preserves_pixel_offsets_when_switching_tabs() {
+    let mut model = empty_model();
+    model.new_sheet().expect("add second sheet");
+    model.set_selected_sheet(0).expect("select first sheet");
+    let fixture = mount_worksheet(model);
+    wait_for_frame(&fixture, 0, 0).await;
+
+    let moved = run_grid_command(
+        fixture.model,
+        &fixture.state,
+        GridCommand::Scroll { dx: 7.0, dy: 9.0 },
+        false,
+    )
+    .expect("scroll by a partial cell");
+    assert!(moved);
+    let position = crate::input::nav::frame_view(fixture.model, &fixture.state)
+        .expect("view")
+        .1;
+    assert_eq!((position.offset_x, position.offset_y), (7, 9));
+
+    select_sheet(1, fixture.model, &fixture.state).expect("select second sheet");
+    wait_for_frame(&fixture, 1, 0).await;
+    select_sheet(0, fixture.model, &fixture.state).expect("restore first sheet");
+    wait_for_frame(&fixture, 0, 0).await;
+
+    let restored = crate::input::nav::frame_view(fixture.model, &fixture.state)
+        .expect("restored view")
+        .1;
+    assert_eq!(restored, position);
 }
 
 #[wasm_bindgen_test]
@@ -264,7 +280,59 @@ async fn worksheet_refreshes_selection_after_hiding_a_sheet() {
     wait_for_commit(&fixture, previous_commit).await;
 
     assert_eq!(
-        fixture.state.overlays.get_untracked().active_cell,
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .selection_snapshot
+            .map(|snapshot| snapshot.active_cell()),
         Some(iron_canvas_core::CellCoord { row: 5, col: 2 })
     );
+}
+
+#[wasm_bindgen_test]
+async fn multiple_areas_share_the_paint_selection_and_block_single_area_edits() {
+    use crate::input::{
+        edit::{EditAction, execute_edit},
+        format::{FormatAction, execute_format},
+        nav::selection_snapshot,
+        structure::{StructAction, execute_struct},
+    };
+
+    let mut model = empty_model();
+    model.set_user_input(0, 1, 1, "1").unwrap();
+    model.set_user_input(0, 2, 2, "2").unwrap();
+    let fixture = mount_worksheet(model);
+    wait_for_frame(&fixture, 0, 0).await;
+    let previous = fixture.state.committed_frame.get_untracked();
+    let target = CellCoord { row: 2, col: 2 };
+    run_grid_command(
+        fixture.model,
+        &fixture.state,
+        GridCommand::AddArea {
+            anchor: target,
+            focus: target,
+        },
+        false,
+    )
+    .unwrap();
+    wait_for_commit(&fixture, previous).await;
+
+    let selection = selection_snapshot(fixture.model, &fixture.state).unwrap();
+    assert_eq!(selection.areas().len(), 2);
+    assert_eq!(selection.active_cell(), target);
+    assert!(selection.autofill_range().is_none());
+    assert_eq!(
+        fixture.state.overlays.get_untracked().selection_snapshot,
+        Some(selection),
+    );
+
+    assert!(execute_struct(&StructAction::Delete, fixture.model, &fixture.state).is_err());
+    assert!(execute_format(&FormatAction::ToggleBold, fixture.model, &fixture.state).is_err());
+    assert!(execute_edit(&EditAction::EnterEditMode, fixture.model, &fixture.state).is_err());
+    fixture.model.with_value(|model| {
+        assert_eq!(model.get_cell_content(0, 1, 1).unwrap(), "1");
+        assert_eq!(model.get_cell_content(0, 2, 2).unwrap(), "2");
+    });
+    assert!(fixture.state.editing_cell.get_untracked().is_none());
 }

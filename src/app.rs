@@ -7,7 +7,6 @@ use leptos_use::{DebounceOptions, use_debounce_fn_with_options};
 
 use crate::app_state::AppState;
 use crate::events::EventBus;
-use crate::input::mouse::CanvasHandle;
 use crate::state::WorkbookState;
 use crate::storage;
 
@@ -46,7 +45,7 @@ pub fn App(initial: (storage::WorkbookId, ironcalc_base::UserModel<'static>)) ->
     // and the hover tooltip read committed canvas state (links, cell rects)
     // while the grid canvas is mounted by `Worksheet`, a sibling. `Worksheet`
     // fills the slot on mount and empties it on cleanup.
-    let canvas_handle: CanvasHandle = StoredValue::new_local(None::<crate::scene::SceneHandle>);
+    let canvas_handle = wb_state.canvas_handle;
 
     provide_context(app_state);
     provide_context(wb_state);

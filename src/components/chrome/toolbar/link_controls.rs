@@ -63,6 +63,9 @@ pub fn LinkButton() -> impl IntoView {
     let trigger_click = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
         if !open.get_untracked() {
+            if !crate::input::nav::require_single_area(model, &state) {
+                return;
+            }
             let seed = read_seed(model, state, canvas_handle);
             set_kind.set(seed.kind);
             target.set(seed.target);

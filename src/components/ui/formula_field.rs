@@ -61,9 +61,12 @@ pub fn FormulaField(
         on_input.run((v, cursor));
     };
 
-    // Enter/Tab/Escape: swallow the browser default but let the event bubble
-    // so the drawer's own buttons / Esc handler stay in control.
-    let on_keydown = move |ev: web_sys::KeyboardEvent| suppress_navigation_defaults(&ev);
+    // Leave Tab to native focus movement between controls in the drawer.
+    let on_keydown = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() != "Tab" {
+            suppress_navigation_defaults(&ev);
+        }
+    };
 
     // Keep the overlay glued to the textarea's scroll position so long
     // formulas stay aligned.

@@ -12,12 +12,16 @@
 //! (non-reactive). The rAF loop patches it into the request each frame so it
 //! never goes stale (the original marching-ants bug).
 
-use iron_canvas::{FormulaOverlay, OverlayState};
+use iron_canvas::{
+    FormulaOverlay, FormulaRefColor, OverlayState, SelectionSnapshot, SheetIndex, SheetRef,
+};
 use iron_canvas_core::CellCoord;
+use iron_canvas_core::theme::FORMULA_REF_COLORS;
 use leptos::prelude::*;
 
 use crate::coord::CellArea;
 use crate::input::mouse::{preview_fill_extension, resolved_fill_target};
+use crate::input::nav::selection_snapshot;
 use crate::state::{DragState, ModelStore, WorkbookState};
 
 pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<OverlayState> {
@@ -33,17 +37,26 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
         let mut overlays = OverlayState::default();
         let view = model.with_value(|m| m.get_selected_view());
         let source = CellArea::from(view.range).normalized();
-        overlays.selection.push(source.into());
-        if let DragState::Extending { to_row, to_col } = state.drag.get() {
-            let target = resolved_fill_target(model, to_row, to_col);
-            if let Some(extension) = preview_fill_extension(source, target) {
-                overlays.selection.push(extension.into());
-            }
-        }
-        overlays.active_cell = Some(CellCoord {
+        let active = CellCoord {
             row: view.row,
             col: view.column,
+        };
+        let sheet_ref = SheetRef::new(
+            state.workbook_generation.get_value(),
+            SheetIndex::new(view.sheet),
+        );
+        overlays.selection_snapshot = selection_snapshot(model, &state).or_else(|| {
+            SelectionSnapshot::for_single_area(sheet_ref, 0, source.into(), active).ok()
         });
+        if let DragState::Extending { to_row, to_col } = state.drag.get()
+            && overlays
+                .selection_snapshot
+                .as_ref()
+                .is_some_and(|s| s.autofill_range().is_some())
+        {
+            let target = resolved_fill_target(model, to_row, to_col);
+            overlays.autofill_preview = preview_fill_extension(source, target).map(Into::into);
+        }
 
         // Reading editing_cell here subscribes the memo to it. Since the
         // formula analysis derives PartialEq, the memo's PartialEq gate
@@ -62,9 +75,10 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
                     .filter(|(dragged_idx, _)| *dragged_idx == ref_idx)
                     .map_or(reference.sheet_area, |(_, preview)| preview);
                 overlays.formula_references.push(FormulaOverlay {
-                    sheet: area.sheet,
+                    sheet: SheetIndex::new(area.sheet),
                     range: area.area.into(),
-                    color_index: reference.color_idx,
+                    color: FormulaRefColor::new(reference.color_idx % FORMULA_REF_COLORS.len())
+                        .expect("a wrapped palette index is in range"),
                 });
             }
         }
@@ -80,9 +94,10 @@ pub(super) fn reactive_overlay(state: WorkbookState, model: ModelStore) -> Memo<
             if range.sheet == view.sheet {
                 let color_index = overlays.formula_references.len();
                 overlays.formula_references.push(FormulaOverlay {
-                    sheet: range.sheet,
+                    sheet: SheetIndex::new(range.sheet),
                     range: range.area.into(),
-                    color_index,
+                    color: FormulaRefColor::new(color_index % FORMULA_REF_COLORS.len())
+                        .expect("a wrapped palette index is in range"),
                 });
             }
         }

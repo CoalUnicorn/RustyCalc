@@ -1,5 +1,6 @@
 [package]
 name = "rusty-calc"
+default-run = "rusty-calc"
 version = "0.1.0-alpha.6"
 edition = "2024"
 repository = "https://github.com/CoalUnicorn/RustyCalc"
@@ -9,8 +10,8 @@ readme = "README.md"
 
 [dependencies]
 leptos = { version = "0.8", features = ["csr"] }
-ironcalc_base = { version = "0.9.1", path = "IronCalc/base"  }
-ironcalc = { version = "0.9.1", path = "IronCalc/xlsx" }
+ironcalc_base = { version = "0.9.1", git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
+ironcalc = { version = "0.9.1", git = "https://github.com/ironcalc/IronCalc", rev = "b063c523df47413fbb26070545912485d9116e80" }
 iron-canvas-core = { path = "../iron-canvas/crates/iron-canvas-core" }
 iron-canvas-ironcalc = { path = "../iron-canvas/crates/iron-canvas-ironcalc" }
 
@@ -23,7 +24,9 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement", "HtmlTextAreaElement",
     "Crypto", "DomStringMap", "Performance",
     "File", "FileList", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement",
-    "FontFaceSet", "console",
+    "FontFaceSet", "console", "Location", "UrlSearchParams",
+    "Worker", "WorkerOptions", "WorkerType", "DedicatedWorkerGlobalScope",
+    "MessageEvent", "ErrorEvent", "ImageBitmap",
 ] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -39,6 +42,7 @@ iron-canvas-canvas2d = { version = "0.1.0-beta.2", path = "../iron-canvas/crates
 iron-canvas = { version = "0.1.0-beta.2", path = "../iron-canvas/crates/iron-canvas" }
 iron-canvas-export = { version = "0.1.0-beta.2", path = "../iron-canvas/crates/iron-canvas-export", default-features = false, features = ["svg"] }
 bitcode = "0.6.9"
+iron-canvas-navigation = { version = "0.1.0-beta.2", path = "../iron-canvas/crates/iron-canvas-navigation" }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -57,7 +61,3 @@ tauri = []
 # PDF snapshot export for the File tab. SVG is always available through
 # `iron-canvas-export`'s `svg` feature, which this crate enables outright.
 export = ["iron-canvas-export/pdf"]
-
-[patch."https://github.com/CoalUnicorn/IronCalc"]
-ironcalc_base = { path = "IronCalc/base" }
-ironcalc = { path = "IronCalc/xlsx" }

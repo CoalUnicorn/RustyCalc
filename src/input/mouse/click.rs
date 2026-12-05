@@ -7,67 +7,123 @@
 
 use leptos::prelude::*;
 
-use crate::coord::{CellAddress, RefNode, SheetRange, TextRef};
-use crate::events::{NavigationEvent, SpreadsheetEvent};
+use crate::coord::{CellAddress, LAST_COLUMN, LAST_ROW, RefNode, SheetRange, TextRef};
 use crate::input::formula::{is_in_reference_mode, splice_ref};
-use crate::model::{FormulaAnalyzer, Navigator, SheetRoster};
-use crate::state::{DragState, EditMode, ModelStore, WorkbookState};
+use crate::input::nav::{run_grid_command, select_cells, selection_snapshot};
+use crate::model::{FormulaAnalyzer, SheetRoster};
+use crate::state::{DragState, EditMode, ModelStore, StatusMessage, WorkbookState};
+use iron_canvas::SelectionKind;
+use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
+use iron_canvas_navigation::{GridCommand, SelectionMode, SelectionReveal};
 
-/// Click on the top-left corner cell: select the entire sheet.
-pub fn handle_corner_click(model: ModelStore, state: WorkbookState) {
-    model.update_value(|m| {
-        m.nav_select_all();
-    });
+fn select_header(model: ModelStore, state: WorkbookState, command: GridCommand) {
     state.editing_cell.set(None);
-    let sheet_area = model.with_value(SheetRange::from_view);
-    state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::SelectionRangeChanged { sheet_area },
-    ));
+    if let Err(error) = run_grid_command(model, &state, command, true) {
+        state
+            .status
+            .set(Some(StatusMessage::Error(error.to_string())));
+    }
 }
 
-/// Click on a column header: select the entire column, or extend the current
-/// selection if Shift is held. `col` is the column index resolved by the
-/// dispatcher's `IronCanvas::hit_test` against the painted frame.
+/// Click the corner to select the entire sheet.
+pub fn handle_corner_click(model: ModelStore, state: WorkbookState) {
+    let first = CellCoord { row: 1, col: 1 };
+    select_header(
+        model,
+        state,
+        GridCommand::SelectRange {
+            active: first,
+            range: GridRange {
+                first,
+                last: CellCoord {
+                    row: LAST_ROW,
+                    col: LAST_COLUMN,
+                },
+            },
+            reveal: SelectionReveal::PreserveViewport,
+        },
+    );
+}
+
+/// Resolve column-header input to a full-column selection.
 pub fn handle_col_header_click(
     ev: &web_sys::MouseEvent,
     col: i32,
     model: ModelStore,
     state: WorkbookState,
 ) {
-    model.update_value(|m| {
-        if ev.shift_key() {
-            m.nav_extend_column_selection(col);
-        } else {
-            m.nav_select_column(col);
-        }
-    });
-    state.editing_cell.set(None);
-    let sheet_area = model.with_value(SheetRange::from_view);
-    state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::SelectionRangeChanged { sheet_area },
-    ));
+    let first = CellCoord { row: 1, col };
+    let last = CellCoord { row: LAST_ROW, col };
+    select_header_strip(ev, model, state, first, last, SelectionKind::Columns);
 }
 
-/// Click on a row header: select the entire row, or extend the current
-/// selection if Shift is held.
+/// Resolve row-header input to a full-row selection.
 pub fn handle_row_header_click(
     ev: &web_sys::MouseEvent,
     row: i32,
     model: ModelStore,
     state: WorkbookState,
 ) {
-    model.update_value(|m| {
-        if ev.shift_key() {
-            m.nav_extend_row_selection(row);
-        } else {
-            m.nav_select_row(row);
+    let first = CellCoord { row, col: 1 };
+    let last = CellCoord {
+        row,
+        col: LAST_COLUMN,
+    };
+    select_header_strip(ev, model, state, first, last, SelectionKind::Rows);
+}
+
+fn select_header_strip(
+    ev: &web_sys::MouseEvent,
+    model: ModelStore,
+    state: WorkbookState,
+    first: CellCoord,
+    last: CellCoord,
+    kind: SelectionKind,
+) {
+    let snapshot = selection_snapshot(model, &state);
+    let mode = snapshot
+        .as_ref()
+        .map_or(SelectionMode::Normal, |s| s.mode());
+    let extend = ev.shift_key() || mode == SelectionMode::Extend;
+    let command = if extend
+        && snapshot
+            .as_ref()
+            .is_some_and(|s| s.active_target().kind() == kind)
+    {
+        GridCommand::ExtendArea { focus: first }
+    } else if !ev.shift_key() && (ev.ctrl_key() || ev.meta_key() || mode == SelectionMode::Add) {
+        GridCommand::AddArea {
+            anchor: first,
+            focus: last,
         }
-    });
-    state.editing_cell.set(None);
-    let sheet_area = model.with_value(SheetRange::from_view);
-    state.emit_event(SpreadsheetEvent::Navigation(
-        NavigationEvent::SelectionRangeChanged { sheet_area },
-    ));
+    } else {
+        // Shift from a cell to a header selects full rows or columns.
+        let range = GridRange { first, last };
+        let active = if ev.shift_key() {
+            let view = model.with_value(CellAddress::from_view);
+            CellCoord {
+                row: view.row,
+                col: view.column,
+            }
+        } else {
+            first
+        };
+        GridCommand::SelectRange {
+            active,
+            range: GridRange {
+                first: CellCoord {
+                    row: range.first.row.min(active.row),
+                    col: range.first.col.min(active.col),
+                },
+                last: CellCoord {
+                    row: range.last.row.max(active.row),
+                    col: range.last.col.max(active.col),
+                },
+            },
+            reveal: SelectionReveal::PreserveViewport,
+        }
+    };
+    select_header(model, state, command);
 }
 
 /// Click in the cell area: handles point-mode formula entry, autofill handle
@@ -164,35 +220,16 @@ pub fn handle_cell_click(
             to_row: row,
             to_col: col,
         });
-    } else if ev.shift_key() {
-        // Shift-click extends the range from the current anchor.
-        model.update_value(|m| {
-            m.nav_extend_selection(row, col);
-        });
-        state.drag.set(DragState::Selecting);
     } else {
-        model.update_value(|m| {
-            m.nav_set_cell(row, col);
-        });
+        select_cells(
+            model,
+            &state,
+            CellCoord { row, col },
+            ev.shift_key(),
+            ev.ctrl_key() || ev.meta_key(),
+            true,
+        );
         state.drag.set(DragState::Selecting);
     }
-
     state.editing_cell.set(None);
-
-    // Emit the appropriate navigation event so toolbar/formula-bar
-    // update and the canvas repaints via visual_events.
-    // Autofill start: drag state change alone triggers the canvas repaint; no navigation event.
-    if !near_handle {
-        if ev.shift_key() {
-            let sheet_area = model.with_value(SheetRange::from_view);
-            state.emit_event(SpreadsheetEvent::Navigation(
-                NavigationEvent::SelectionRangeChanged { sheet_area },
-            ));
-        } else {
-            let address = model.with_value(CellAddress::from_view);
-            state.emit_event(SpreadsheetEvent::Navigation(
-                NavigationEvent::SelectionChanged { address },
-            ));
-        }
-    }
 }

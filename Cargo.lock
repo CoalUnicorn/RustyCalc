@@ -1093,8 +1093,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "iron-canvas-navigation"
+version = "0.1.0-beta.2"
+dependencies = [
+ "iron-canvas-core",
+ "iron-canvas-ironcalc",
+ "ironcalc_base",
+]
+
+[[package]]
 name = "ironcalc"
 version = "0.9.1"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",
@@ -1126,6 +1136,7 @@ dependencies = [
 [[package]]
 name = "ironcalc_base"
 version = "0.9.1"
+source = "git+https://github.com/ironcalc/IronCalc?rev=b063c523df47413fbb26070545912485d9116e80#b063c523df47413fbb26070545912485d9116e80"
 dependencies = [
  "bitcode",
  "chrono",
@@ -1864,8 +1875,9 @@ dependencies = [
  "iron-canvas-core",
  "iron-canvas-export",
  "iron-canvas-ironcalc",
- "ironcalc 0.9.1",
- "ironcalc_base 0.9.1",
+ "iron-canvas-navigation",
+ "ironcalc",
+ "ironcalc_base",
  "js-sys",
  "leptos",
  "leptos-use",
