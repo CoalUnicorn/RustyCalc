@@ -53,13 +53,20 @@ pub(super) fn CfFormulaValue(value: RwSignal<String>, field: CfFormulaField) -> 
         }
     });
     Effect::new(move |_| {
-        let _ = state.events.navigation.get();
+        let events = state.events.navigation.get();
         if state.range_capture.get_untracked() != Some(target) {
             return;
         }
         if !allowed() {
             state.range_capture.set(None);
             previous.set(None);
+            return;
+        }
+        if !events
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
+            || !crate::input::nav::require_single_area(model, &state)
+        {
             return;
         }
         let range = model.with_value(selection_a1_relative);
@@ -92,7 +99,10 @@ pub(super) fn CfFormulaValue(value: RwSignal<String>, field: CfFormulaField) -> 
                 title="Insert range reference from grid" aria-label="Insert range reference from grid"
                 on:click=move |_| {
                     if state.range_capture.get_untracked() == Some(target) { state.range_capture.set(None); }
-                    else if allowed() { previous.set(None); state.range_capture.set(Some(target)); }
+                    else if allowed() && crate::input::nav::require_single_area(model, &state) {
+                        previous.set(None);
+                        state.range_capture.set(Some(target));
+                    }
                 }>"⊞"</button>
         </div>
     }

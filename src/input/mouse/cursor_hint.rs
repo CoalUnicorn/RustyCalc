@@ -8,11 +8,10 @@
 //! probe feeds both the cursor class and the hover tooltip.
 
 use iron_canvas::{RefCorner, RefZone};
-use iron_canvas_core::scene_geometry::{GridHit, GridRange, GridResize};
+use iron_canvas_core::scene_geometry::{GridHit, GridResize};
 use iron_canvas_core::{Point, Side};
-use leptos::prelude::WithValue;
 
-use crate::coord::CellArea;
+use crate::input::nav::selection_snapshot;
 use crate::scene::SceneHandle;
 use crate::state::{CursorHint, ModelStore, WorkbookState};
 
@@ -49,8 +48,17 @@ impl HoverHint {
 /// The scene geometry does not classify the handle (it is not part of the
 /// grid hit surface), so the host derives it from the committed handle square
 /// plus a small grab pad.
-pub(super) fn autofill_hit(handle: &SceneHandle, model: ModelStore, point: Point) -> bool {
-    let range: GridRange = model.with_value(|m| CellArea::from(m.get_selected_view().range).into());
+pub(super) fn autofill_hit(
+    handle: &SceneHandle,
+    model: ModelStore,
+    state: WorkbookState,
+    point: Point,
+) -> bool {
+    let Some(range) =
+        selection_snapshot(model, &state).and_then(|selection| selection.autofill_range())
+    else {
+        return false;
+    };
     let Some(rect) = handle.autofill_handle_rect(range) else {
         return false;
     };
@@ -89,7 +97,9 @@ pub(super) fn compute_cursor_hint(
     }
     match with_canvas(icv, model, state, |h| h.hit_test(point)).flatten() {
         Some(GridHit::Cell(coord)) => {
-            if with_canvas(icv, model, state, |h| autofill_hit(h, model, point)).unwrap_or(false) {
+            if with_canvas(icv, model, state, |h| autofill_hit(h, model, state, point))
+                .unwrap_or(false)
+            {
                 return HoverHint::plain(CursorHint::Autofill);
             }
             // Resolve the *logical* cell: a merged range is one cell whose

@@ -3,26 +3,26 @@
 //!
 //! Owns the lazy `SceneHandle` construction: runs every frame until the
 //! `<canvas>` ref is mounted AND the container has nonzero dimensions, then
-//! becomes demand-driven. On each tick it reconciles the model's viewport
-//! against the committed frame (freeze clamp + scroll-into-view), builds the
-//! `RenderRequest` from the current selection/overlays, and renders.
+//! becomes demand-driven. Build each request from the accepted pixel position
+//! and the live overlays.
 //!
-//! The scene session owns frame reuse: an unchanged revision does no work, and
-//! a changed one re-prepares against the previous frame, so there is no
-//! per-category dirty routing here.
+//! Every accepted request prepares a complete frame from the live workbook.
+//! The revision token records the source document identity for committed-frame
+//! queries; there is no per-category dirty routing here.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use leptos::html;
 use leptos::prelude::*;
 
 use crate::components::workbook::one_shot_raf::use_one_shot_raf;
-use crate::input::mouse::CanvasHandle;
-use crate::scene::{SceneHandle, clamp_viewport_origin, clipboard_range_on_sheet, request_for};
+use crate::input::mouse::{CanvasHandle, update_scrolled_drag};
+use crate::input::nav::{frame_view, selection_snapshot};
+use crate::scene::{SceneHandle, WorkerRender, clipboard_range_on_sheet, request_for};
 use crate::state::{ModelStore, WorkbookState};
 use iron_canvas::RevisionToken;
-use iron_canvas_core::{CanvasSize, CanvasTheme, CellCoord};
+use iron_canvas_core::{CanvasSize, CanvasTheme};
 
 use super::ClipboardDraw;
 
@@ -41,9 +41,14 @@ pub(super) fn install_raf_loop(
     clipboard_draw: ClipboardDraw,
     theme_dirty: StoredValue<bool>,
 ) -> impl Fn() + Clone {
-    let last_pane_w = Cell::new(0.0f64);
-    let last_pane_h = Cell::new(0.0f64);
     let theme_cache: Rc<RefCell<Option<CanvasTheme>>> = Rc::new(RefCell::new(None));
+
+    let worker = StoredValue::new_local(None::<WorkerRender>);
+    let font_epoch = StoredValue::new(0_u64);
+    let frame_published = move || {
+        state.committed_frame.update(|n| *n = n.wrapping_add(1));
+        update_scrolled_drag(model, state, canvas_handle);
+    };
 
     let paint = move || -> bool {
         // 1. Ensure a session exists at the canvas's current size/scale. A
@@ -63,10 +68,12 @@ pub(super) fn install_raf_loop(
             let size = CanvasSize { w, h };
             match slot {
                 Some(handle) if handle.size() != size || handle.scale() != dpr => {
-                    if let Err(e) = handle.resize(grid_el, size, dpr) {
-                        web_sys::console::error_1(&format!("[rustycalc scene] resize: {e}").into());
+                    match handle.resize(grid_el, size, dpr) {
+                        Ok(()) => ready = true,
+                        Err(e) => web_sys::console::error_1(
+                            &format!("[rustycalc scene] resize: {e}").into(),
+                        ),
                     }
-                    ready = true;
                 }
                 Some(_) => ready = true,
                 None => match SceneHandle::new(grid_el, size, dpr) {
@@ -84,80 +91,90 @@ pub(super) fn install_raf_loop(
             return true; // keep polling until refs mount and layout has measured
         }
 
-        // 2. Clamp the live model origin to its current sheet's frozen bands.
-        //    Never copy the previous frame's origin here: the model can hold a
-        //    newer scroll request, or belong to another sheet or workbook.
-        let (sheet, requested_origin) = model.with_value(|m| {
-            let view = m.get_selected_view();
-            let frozen_rows = m.get_frozen_rows_count(view.sheet).unwrap_or(0);
-            let frozen_columns = m.get_frozen_columns_count(view.sheet).unwrap_or(0);
-            (
-                view.sheet,
-                clamp_viewport_origin(
-                    CellCoord {
-                        row: view.top_row,
-                        col: view.left_column,
-                    },
-                    frozen_rows,
-                    frozen_columns,
-                ),
-            )
-        });
-        let (mut top_row, mut left_col) = (requested_origin.row, requested_origin.col);
-        let current_origin = model.with_value(|m| {
-            let view = m.get_selected_view();
-            CellCoord {
-                row: view.top_row,
-                col: view.left_column,
+        let (sheet, scroll) = match frame_view(model, &state) {
+            Ok(view) => view,
+            Err(error) => {
+                web_sys::console::error_1(&format!("[rustycalc nav] prepare view: {error}").into());
+                return false;
             }
-        });
-        if requested_origin != current_origin {
-            model.update_value(|m| {
-                if let Err(e) =
-                    m.set_top_left_visible_cell(requested_origin.row, requested_origin.col)
-                {
-                    web_sys::console::warn_1(&format!("[rustycalc nav] origin clamp: {e}").into());
-                }
-            });
-        }
+        };
         let workbook_id = state.workbook_generation.get_value();
 
-        // A navigation asked for the active cell to be brought into view. Only
-        // the renderer can say whether it already fits — it alone knows the
-        // pane extent, the frozen bands and the partial trailing row.
-        if state.scroll_into_view.get_value() {
-            let (row, column) = model.with_value(|m| {
-                let view = m.get_selected_view();
-                (view.row, view.column)
-            });
-            let target = canvas_handle.with_value(|slot| {
-                slot.as_ref()
-                    .filter(|h| h.matches_context(sheet, workbook_id))
-                    .map(|h| {
-                        model.with_value(|m| h.scroll_to_show(m, sheet, workbook_id, row, column))
-                    })
-            });
-            if let Some(target) = target {
-                state.scroll_into_view.set_value(false);
-                if let Some((top, left)) = target {
-                    // `scroll_to_show` already returns `None` when the target
-                    // matches the current origin, so `Some` names a real,
-                    // different origin.
-                    model.update_value(|m| match m.set_top_left_visible_cell(top, left) {
-                        Ok(()) => {}
-                        Err(e) => {
-                            web_sys::console::warn_1(
-                                &format!("[rustycalc nav] scroll into view: {e}").into(),
-                            );
-                        }
-                    });
-                    top_row = top;
-                    left_col = left;
+        let mut published = false;
+        let mut repaint_locally = false;
+        let waiting = worker
+            .try_update_value(|slot| {
+                let Some(renderer) = slot.as_mut() else {
+                    return false;
+                };
+                if renderer.failed() {
+                    *slot = None;
+                    repaint_locally = true;
+                    return false;
                 }
-            }
+                if let Some((pending, bitmap)) = renderer.take_frame() {
+                    let frame = pending.candidate.frame();
+                    let current_sheet = model.with_value(|workbook| {
+                        workbook
+                            .get_model()
+                            .workbook
+                            .worksheet(sheet)
+                            .ok()
+                            .map(|s| s.sheet_id)
+                    });
+                    let same_source = frame.revision.workbook_id == workbook_id
+                        && frame.sheet.get() == sheet
+                        && current_sheet == Some(frame.sheet_id.get())
+                        && pending.font_epoch == font_epoch.get_value();
+                    let result = canvas_handle
+                        .try_update_value(|slot| {
+                            let scene = slot.as_mut()?;
+                            if !same_source
+                                || scene.size() != pending.size
+                                || scene.scale() != pending.dpr
+                            {
+                                return None;
+                            }
+                            Some(scene.present(pending.candidate, &bitmap.0))
+                        })
+                        .flatten();
+                    match result {
+                        Some(Ok(())) => {
+                            renderer.confirm_grid(pending.grid_id);
+                            published = true;
+                        }
+                        Some(Err(iron_canvas::RenderError::StaleCandidate)) => {
+                            renderer.invalidate_grid()
+                        }
+                        Some(Err(error)) => {
+                            web_sys::console::warn_1(&format!("{error:?}").into());
+                            *slot = None;
+                            repaint_locally = true;
+                        }
+                        None => renderer.invalidate_grid(),
+                    }
+                    return false;
+                }
+                renderer.is_busy()
+            })
+            .unwrap_or(false);
+        if published {
+            frame_published();
+            // Events during a render coalesce. Collect the latest inputs now.
+            return true;
+        }
+        if waiting {
+            return false;
+        }
+        if repaint_locally {
+            canvas_handle.update_value(|slot| {
+                if let Some(scene) = slot {
+                    scene.repaint_locally();
+                }
+            });
         }
 
-        // 4. Resolve the theme from CSS custom properties. Cached because
+        // Resolve the theme from CSS custom properties. Cached because
         //    `getComputedStyle` is expensive and the palette changes only when
         //    the theme event fires.
         let theme = {
@@ -174,8 +191,11 @@ pub(super) fn install_raf_loop(
             cache.as_ref().expect("theme cache set above").clone()
         };
 
-        // 5. Build the frame request from the live selection/overlay state.
+        // Build the frame request from the live selection/overlay state.
         let mut overlays = state.overlays.get_untracked();
+        // Read after attaching the active sheet so a tab switch paints its
+        // saved areas on the first frame.
+        overlays.selection_snapshot = selection_snapshot(model, &state);
         overlays.clipboard = clipboard_draw.with_value(|opt| {
             opt.as_ref().and_then(|clipboard| {
                 clipboard_range_on_sheet(clipboard.sheet, clipboard.range, sheet)
@@ -184,12 +204,9 @@ pub(super) fn install_raf_loop(
         let size = canvas_handle
             .with_value(|slot| slot.as_ref().map(|h| h.size()))
             .unwrap_or_else(default_size);
-        let request = request_for(
+        let mut request = request_for(
             sheet,
-            CellCoord {
-                row: top_row,
-                col: left_col,
-            },
+            scroll.first_cell,
             size,
             theme,
             overlays,
@@ -199,66 +216,88 @@ pub(super) fn install_raf_loop(
             },
         );
 
+        request.viewport.scroll = scroll;
         let result = model.with_value(|m| {
             canvas_handle
-                .try_update_value(|slot| match slot.as_mut() {
-                    Some(handle) => handle.render(m, &request).map(|_| ()),
-                    None => Err("scene handle disappeared mid-frame".to_string()),
+                .try_update_value(|slot| {
+                    let handle = slot
+                        .as_mut()
+                        .ok_or_else(|| "scene handle unavailable".to_string())?;
+                    if worker.with_value(|slot| slot.as_ref().is_some_and(WorkerRender::is_ready)) {
+                        let candidate = handle.prepare(m, &request)?;
+                        let mut candidate = Some(candidate);
+                        worker.update_value(|slot| {
+                            if let Some(renderer) = slot.as_mut()
+                                && let Some(frame) = candidate.take()
+                            {
+                                candidate = renderer.submit(
+                                    frame,
+                                    handle.size(),
+                                    handle.scale(),
+                                    font_epoch.get_value(),
+                                );
+                            }
+                        });
+                        match candidate {
+                            Some(candidate) => handle.render_candidate(candidate).map(|()| true),
+                            None => Ok(false),
+                        }
+                    } else {
+                        handle.render(m, &request).map(|_| true)
+                    }
                 })
                 .unwrap_or_else(|| Err("scene handle unavailable".to_string()))
         });
         match result {
-            Ok(()) => {
-                // A commit just changed what is on screen: publish it so hover
-                // state derived from committed link data is revalidated.
-                state.committed_frame.update(|n| *n = n.wrapping_add(1));
-            }
+            Ok(true) => frame_published(),
+            Ok(false) => {}
             Err(e) => {
                 web_sys::console::error_1(&format!("[rustycalc scene] render: {e}").into());
             }
         }
 
-        // 6. Sync the *scrollable pane* extent into the model — the budget
-        //    ironcalc's on_arrow_* / on_page_* compare accumulated row heights
-        //    against when deciding to scroll the active cell into view. The
-        //    canvas is the wrong number: the headers and any frozen bands eat
-        //    into it.
-        let pane = canvas_handle.with_value(|slot| {
-            slot.as_ref()
-                .filter(|h| h.matches_context(sheet, workbook_id))
-                .and_then(|h| h.scroll_pane_rect())
-        });
-        if let Some(pane) = pane {
-            let pane_w = f64::from(pane.width);
-            let pane_h = f64::from(pane.height);
-            if pane_w != last_pane_w.get() || pane_h != last_pane_h.get() {
-                model.update_value(|m| {
-                    m.set_window_width(pane_w);
-                    m.set_window_height(pane_h);
-                });
-                last_pane_w.set(pane_w);
-                last_pane_h.set(pane_h);
-            }
-        }
-
-        // Keep polling when a scroll request arrived before this sheet's
-        // geometry committed. The next frame can then use matching geometry.
-        state.scroll_into_view.get_value()
+        false
     };
 
     let poke = use_one_shot_raf(paint);
+    let wake = poke.clone();
+    match WorkerRender::start(wake) {
+        Ok(renderer) => worker.set_value(renderer),
+        Err(error) => web_sys::console::warn_1(&error),
+    }
+    on_cleanup(move || {
+        worker.try_update_value(|slot| *slot = None);
+    });
 
-    // Webfont finished loading: clear the backend's text-measure memos and
-    // poke the scheduler — cache clears alone never reach a repaint without
-    // waking a currently-idle (self-paused) loop.
+    // The worksheet can be idle when the browser restores its canvas.
+    let poke_on_restore = poke.clone();
+    let _ = leptos_use::use_event_listener(
+        grid_ref,
+        leptos::ev::Custom::<web_sys::Event>::new("contextrestored"),
+        move |_| poke_on_restore(),
+    );
+
+    // Webfont finished loading: the committed frame was laid out with the old
+    // font metrics. A fresh frame re-measures with the loaded font; wake the
+    // demand-driven loop so it repaints.
     let poke_for_fonts = poke.clone();
     let _ = leptos_use::use_event_listener(
         web_sys::EventTarget::from(document().fonts()),
         leptos::ev::Custom::<web_sys::Event>::new("loadingdone"),
         move |_| {
+            font_epoch.update_value(|epoch| *epoch = epoch.wrapping_add(1));
+            worker.update_value(|slot| {
+                // Page-only font faces require local drawing until the
+                // worker can load the same fonts.
+                if document().fonts().size() > 0 {
+                    *slot = None;
+                } else if let Some(renderer) = slot.as_mut() {
+                    renderer.invalidate_grid();
+                }
+            });
             canvas_handle.update_value(|slot| {
-                if let Some(handle) = slot.as_mut() {
-                    handle.invalidate();
+                if let Some(scene) = slot {
+                    scene.fonts_changed();
                 }
             });
             poke_for_fonts();

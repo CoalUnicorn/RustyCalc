@@ -129,6 +129,7 @@ pub fn FormulaTextArea() -> impl IntoView {
 
     let host_style = move || {
         let _ = state.events.navigation.get();
+        let _ = state.committed_frame.get();
         // Use the editing cell's address, not the live cursor. During point-mode
         // navigation the cursor moves to referenced cells, but the textarea must
         // stay anchored to the cell where the edit started.

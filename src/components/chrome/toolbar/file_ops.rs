@@ -110,7 +110,7 @@ fn export_request(
         theme,
         overlays,
         RevisionToken {
-            workbook_id: 0,
+            workbook_id: state.workbook_generation.get_value(),
             revision: state.render_revision.get_untracked(),
         },
     ))

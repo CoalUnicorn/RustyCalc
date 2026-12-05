@@ -173,7 +173,8 @@ pub fn CfRuleList() -> impl IntoView {
         lifecycle::DraftOwner,
         presentation::{FormatSample, ManagerRules},
     };
-    use crate::coord::SheetRange;
+    use crate::coord::{CellAddress, CellArea};
+    use crate::input::nav::selection_snapshot;
 
     let state = expect_context::<WorkbookState>();
     let model = expect_context::<ModelStore>();
@@ -187,12 +188,25 @@ pub fn CfRuleList() -> impl IntoView {
     });
     let scroll = RwSignal::new(0);
     let list_ref = NodeRef::<leptos::html::Div>::new();
+    let sheet = Memo::new(move |_| {
+        let _ = state.events.navigation.get();
+        let _ = state.events.structure.get();
+        model.with_value(|model| model.get_selected_sheet())
+    });
     let selection = Memo::new(move |_| {
         let _ = state.events.navigation.get();
         let _ = state.events.structure.get();
-        model.with_value(SheetRange::from_view)
+        selection_snapshot(model, &state).map_or_else(
+            || vec![model.with_value(CellArea::from_view)],
+            |snapshot| {
+                snapshot
+                    .areas()
+                    .iter()
+                    .map(|area| area.range().into())
+                    .collect()
+            },
+        )
     });
-    let sheet = Memo::new(move |_| selection.get().sheet);
     let data = Memo::new(move |_| {
         let _ = state.events.format.get();
         let _ = state.events.structure.get();
@@ -208,12 +222,12 @@ pub fn CfRuleList() -> impl IntoView {
     let visible = Memo::new(move |_| {
         let query = query.get();
         let only = selection_only.get();
-        let area = selection.get().area;
+        let selected = selection.get();
         data.get()
             .map(|data| {
                 data.rows
                     .into_iter()
-                    .filter(|row| row.matches(&query) && (!only || row.covers(area)))
+                    .filter(|row| row.matches(&query) && (!only || row.covers(&selected)))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
@@ -242,7 +256,7 @@ pub fn CfRuleList() -> impl IntoView {
     });
     // Follow coverage only when all matching rows are outside the visible list.
     Effect::new(move |_| {
-        let area = selection.get().area;
+        let selected = selection.get();
         let rows = visible.get();
         if state.editing_cf_rule.get_untracked().is_some() {
             return;
@@ -254,7 +268,7 @@ pub fn CfRuleList() -> impl IntoView {
             let bounds = list.get_bounding_client_rect();
             let matching = rows
                 .iter()
-                .filter(|row| row.covers(area))
+                .filter(|row| row.covers(&selected))
                 .filter_map(|row| {
                     document().get_element_by_id(&format!("cf-rule-{}", row.view.index))
                 })
@@ -440,7 +454,14 @@ pub fn CfRuleList() -> impl IntoView {
                     source,
                     sheet: owner.sheet,
                     index: None,
-                    range: model.with_value(crate::coord::selection_a1_relative),
+                    range: selection.with_untracked(|areas| {
+                        let active = model.with_value(CellAddress::from_view);
+                        areas
+                            .iter()
+                            .map(|area| area.to_a1_relative(active))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }),
                     rule: CfRuleInput::CellIs {
                         operator: ValueOperator::GreaterThan,
                         formula: String::new(),
@@ -461,7 +482,7 @@ pub fn CfRuleList() -> impl IntoView {
         }
         Ok(data)
             if selection_only.get()
-                && !data.rows.iter().any(|row| row.covers(selection.get().area)) =>
+                && !selection.with(|areas| data.rows.iter().any(|row| row.covers(areas))) =>
         {
             "No rules cover the current selection.".into()
         }
@@ -485,7 +506,7 @@ pub fn CfRuleList() -> impl IntoView {
                 <p class="cfm-coverage-note">"Coverage means the rule's range overlaps the selection. It does not mean the condition is true."</p>
                 <p class="cfm-manager-count" role="status">{move || {
                     let all = data.get().map(|data| data.rows.len()).unwrap_or_default();
-                    let covering = data.get().map(|data| data.rows.iter().filter(|row| row.covers(selection.get().area)).count()).unwrap_or_default();
+                    let covering = data.get().map(|data| selection.with(|areas| data.rows.iter().filter(|row| row.covers(areas)).count())).unwrap_or_default();
                     format!("{} of {all} rules · {covering} cover selection", visible.get().len())
                 }}</p>
                 <Show when=move || inspected.get().is_some_and(|index| !visible.get().iter().any(|row| row.view.index == index))>
@@ -498,7 +519,7 @@ pub fn CfRuleList() -> impl IntoView {
                         let index = row.view.index;
                         let selected = move || inspected.get() == Some(index);
                         let areas = row.areas.clone();
-                        let covered = Memo::new(move |_| areas.as_ref().is_ok_and(|areas| super::presentation::covers(areas, selection.get().area)));
+                        let covered = Memo::new(move |_| areas.as_ref().is_ok_and(|areas| selection.with(|selected| super::presentation::covers(areas, selected))));
                         let coverage_error = row.areas.as_ref().err().map(|error| format!("Coverage unavailable: {error}"));
                         let readonly = !row.editable;
                         let area_text = row.view.range.clone();

@@ -7,6 +7,9 @@ use crate::input::nav::NavAction;
 use crate::input::structure::StructAction;
 use crate::model::{ArrowKey, EvaluationMode, mutate};
 use crate::state::{DragState, EditFocus, EditMode, EditingCell};
+use iron_canvas_core::navigation::{
+    Direction, NavigationIntent, PageDirection, TraversalAxis, TraversalDirection,
+};
 use leptos::prelude::*;
 use wasm_bindgen_test::*;
 
@@ -71,18 +74,36 @@ fn plain_arrows_navigate() {
     let ck = |k| classify_key(k, KeyMod::none(), None);
     assert_eq!(
         ck("ArrowRight"),
-        Some(nav(NavAction::Arrow(ArrowKey::Right)))
+        Some(nav(NavAction::Grid(NavigationIntent::Step(
+            Direction::Right
+        ))))
     );
-    assert_eq!(ck("ArrowLeft"), Some(nav(NavAction::Arrow(ArrowKey::Left))));
-    assert_eq!(ck("ArrowDown"), Some(nav(NavAction::Arrow(ArrowKey::Down))));
-    assert_eq!(ck("ArrowUp"), Some(nav(NavAction::Arrow(ArrowKey::Up))));
+    assert_eq!(
+        ck("ArrowLeft"),
+        Some(nav(NavAction::Grid(NavigationIntent::Step(
+            Direction::Left
+        ))))
+    );
+    assert_eq!(
+        ck("ArrowDown"),
+        Some(nav(NavAction::Grid(NavigationIntent::Step(
+            Direction::Down
+        ))))
+    );
+    assert_eq!(
+        ck("ArrowUp"),
+        Some(nav(NavAction::Grid(NavigationIntent::Step(Direction::Up))))
+    );
 }
 
 #[wasm_bindgen_test]
 fn tab_navigates_right() {
     assert_eq!(
         classify_key("Tab", KeyMod::none(), None),
-        Some(nav(NavAction::Arrow(ArrowKey::Right)))
+        Some(nav(NavAction::Grid(NavigationIntent::Traverse {
+            axis: TraversalAxis::Rows,
+            direction: TraversalDirection::Forward
+        })))
     );
 }
 
@@ -90,7 +111,10 @@ fn tab_navigates_right() {
 fn shift_tab_navigates_left() {
     assert_eq!(
         classify_key("Tab", KeyMod::shift(), None),
-        Some(nav(NavAction::Arrow(ArrowKey::Left)))
+        Some(nav(NavAction::Grid(NavigationIntent::Traverse {
+            axis: TraversalAxis::Rows,
+            direction: TraversalDirection::Backward
+        })))
     );
 }
 
@@ -98,7 +122,10 @@ fn shift_tab_navigates_left() {
 fn enter_navigates_down() {
     assert_eq!(
         classify_key("Enter", KeyMod::none(), None),
-        Some(nav(NavAction::Arrow(ArrowKey::Down)))
+        Some(nav(NavAction::Grid(NavigationIntent::Traverse {
+            axis: TraversalAxis::Columns,
+            direction: TraversalDirection::Forward
+        })))
     );
 }
 
@@ -106,11 +133,15 @@ fn enter_navigates_down() {
 fn page_up_down() {
     assert_eq!(
         classify_key("PageDown", KeyMod::none(), None),
-        Some(nav(NavAction::PageDown))
+        Some(nav(NavAction::Grid(NavigationIntent::Page(
+            PageDirection::Down
+        ))))
     );
     assert_eq!(
         classify_key("PageUp", KeyMod::none(), None),
-        Some(nav(NavAction::PageUp))
+        Some(nav(NavAction::Grid(NavigationIntent::Page(
+            PageDirection::Up
+        ))))
     );
 }
 
@@ -118,11 +149,11 @@ fn page_up_down() {
 fn home_end() {
     assert_eq!(
         classify_key("Home", KeyMod::none(), None),
-        Some(nav(NavAction::RowHome))
+        Some(nav(NavAction::Grid(NavigationIntent::RowStart)))
     );
     assert_eq!(
         classify_key("End", KeyMod::none(), None),
-        Some(nav(NavAction::RowEnd))
+        Some(nav(NavAction::Grid(NavigationIntent::RowEnd)))
     );
 }
 
@@ -180,11 +211,11 @@ fn ctrl_z_y_undo_redo() {
 fn ctrl_a_selects_all() {
     assert_eq!(
         classify_key("a", KeyMod::ctrl(), None),
-        Some(nav(NavAction::SelectAll))
+        Some(nav(NavAction::Grid(NavigationIntent::SelectUsedRange)))
     );
     assert_eq!(
         classify_key("A", KeyMod::ctrl(), None),
-        Some(nav(NavAction::SelectAll))
+        Some(nav(NavAction::Grid(NavigationIntent::SelectUsedRange)))
     );
 }
 
@@ -214,21 +245,41 @@ fn ctrl_b_i_u_formatting() {
 fn ctrl_home_end_jump() {
     assert_eq!(
         classify_key("Home", KeyMod::ctrl(), None),
-        Some(nav(NavAction::JumpToA1))
+        Some(nav(NavAction::Grid(NavigationIntent::SheetStart)))
     );
     assert_eq!(
         classify_key("End", KeyMod::ctrl(), None),
-        Some(nav(NavAction::JumpToLastCell))
+        Some(nav(NavAction::Grid(NavigationIntent::UsedEnd)))
     );
 }
 
 #[wasm_bindgen_test]
 fn ctrl_arrows_navigate_to_edge() {
     let c = |k| classify_key(k, KeyMod::ctrl(), None);
-    assert_eq!(c("ArrowRight"), Some(nav(NavAction::Edge(ArrowKey::Right))));
-    assert_eq!(c("ArrowLeft"), Some(nav(NavAction::Edge(ArrowKey::Left))));
-    assert_eq!(c("ArrowUp"), Some(nav(NavAction::Edge(ArrowKey::Up))));
-    assert_eq!(c("ArrowDown"), Some(nav(NavAction::Edge(ArrowKey::Down))));
+    assert_eq!(
+        c("ArrowRight"),
+        Some(nav(NavAction::Grid(NavigationIntent::DataEdge(
+            Direction::Right
+        ))))
+    );
+    assert_eq!(
+        c("ArrowLeft"),
+        Some(nav(NavAction::Grid(NavigationIntent::DataEdge(
+            Direction::Left
+        ))))
+    );
+    assert_eq!(
+        c("ArrowUp"),
+        Some(nav(NavAction::Grid(NavigationIntent::DataEdge(
+            Direction::Up
+        ))))
+    );
+    assert_eq!(
+        c("ArrowDown"),
+        Some(nav(NavAction::Grid(NavigationIntent::DataEdge(
+            Direction::Down
+        ))))
+    );
 }
 
 #[wasm_bindgen_test]
@@ -304,19 +355,27 @@ fn shift_arrows_expand_selection() {
     let s = |k| classify_key(k, KeyMod::shift(), None);
     assert_eq!(
         s("ArrowRight"),
-        Some(nav(NavAction::ExpandSelection(ArrowKey::Right)))
+        Some(nav(NavAction::Grid(NavigationIntent::ExtendStep(
+            Direction::Right
+        ))))
     );
     assert_eq!(
         s("ArrowLeft"),
-        Some(nav(NavAction::ExpandSelection(ArrowKey::Left)))
+        Some(nav(NavAction::Grid(NavigationIntent::ExtendStep(
+            Direction::Left
+        ))))
     );
     assert_eq!(
         s("ArrowUp"),
-        Some(nav(NavAction::ExpandSelection(ArrowKey::Up)))
+        Some(nav(NavAction::Grid(NavigationIntent::ExtendStep(
+            Direction::Up
+        ))))
     );
     assert_eq!(
         s("ArrowDown"),
-        Some(nav(NavAction::ExpandSelection(ArrowKey::Down)))
+        Some(nav(NavAction::Grid(NavigationIntent::ExtendStep(
+            Direction::Down
+        ))))
     );
 }
 
@@ -485,7 +544,11 @@ fn execute_jump_to_a1_resets_position() {
         let state = crate::state::WorkbookState::new(crate::events::EventBus::new());
         execute(&SpreadsheetAction::navigate(ArrowKey::Down), model, &state);
         execute(&SpreadsheetAction::navigate(ArrowKey::Right), model, &state);
-        execute(&SpreadsheetAction::Nav(NavAction::JumpToA1), model, &state);
+        execute(
+            &SpreadsheetAction::Nav(NavAction::Grid(NavigationIntent::SheetStart)),
+            model,
+            &state,
+        );
         let v = model.with_value(|m| m.get_selected_view());
         assert_eq!((v.row, v.column), (1, 1));
     });

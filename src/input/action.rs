@@ -38,7 +38,7 @@ pub enum SpreadsheetAction {
 impl SpreadsheetAction {
     #[cfg(test)]
     pub fn navigate(dir: ArrowKey) -> Self {
-        Self::Nav(NavAction::Arrow(dir))
+        Self::Nav(NavAction::Grid(crate::input::nav::arrow_intent(dir)))
     }
     #[cfg(test)]
     pub fn start_edit(text: String) -> Self {

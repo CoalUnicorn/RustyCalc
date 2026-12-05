@@ -582,10 +582,7 @@ pub fn CfRuleEditor() -> impl IntoView {
     let toggle_formula_arm = move |_: web_sys::MouseEvent| {
         if state.range_capture.get_untracked() == Some(RangeCaptureTarget::CfFormula) {
             state.range_capture.set(None);
-        } else {
-            if !can_capture() {
-                return;
-            }
+        } else if can_capture() && crate::input::nav::require_single_area(model, &state) {
             cf_formula_prev_span.set(None);
             state.range_capture.set(Some(RangeCaptureTarget::CfFormula));
         }
@@ -594,13 +591,24 @@ pub fn CfRuleEditor() -> impl IntoView {
     // While armed, mirror each grid selection into the formula as a spliced ref.
     Effect::new(move |_| {
         // Subscribe to the navigation bus — selection changes are the trigger.
-        let _ = state.events.navigation.get();
+        if !state
+            .events
+            .navigation
+            .get()
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
+        {
+            return;
+        }
         if state.range_capture.get_untracked() != Some(RangeCaptureTarget::CfFormula) {
             return;
         }
         if !can_capture() {
             state.range_capture.set(None);
             cf_formula_prev_span.set(None);
+            return;
+        }
+        if !crate::input::nav::require_single_area(model, &state) {
             return;
         }
         // The grid selection as a relative A1 reference (e.g. "A1" / "A1:C10").

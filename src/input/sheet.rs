@@ -7,7 +7,7 @@
 //! Follows the `WorkbookAction` pattern in `workbook.rs`.
 
 use ironcalc_base::types::Color;
-use leptos::prelude::WithValue;
+use leptos::prelude::{GetValue, UpdateValue, WithValue};
 
 use crate::events::{FormatEvent, NavigationEvent, SpreadsheetEvent, StructureEvent};
 use crate::input::error::SheetError;
@@ -42,41 +42,46 @@ pub enum SheetAction {
     Move { sheet: u32, to_index: u32 },
 }
 
+pub(crate) fn select_sheet(
+    sheet: u32,
+    model: ModelStore,
+    state: &WorkbookState,
+) -> Result<(), SheetError> {
+    let previous = model.with_value(|m| m.get_selected_sheet());
+    if previous == sheet {
+        return Ok(());
+    }
+
+    model
+        .try_update_value(|m| m.set_selected_sheet(sheet))
+        .ok_or_else(|| SheetError::Engine("worksheet model is unavailable".into()))??;
+    // Keep formula pointing across sheets because the next click can add a
+    // qualified reference. Other gestures belong to the outgoing worksheet.
+    state.autoscroll.cancel();
+    if !matches!(
+        state.drag.get_untracked(),
+        DragState::Idle | DragState::Pointing { .. }
+    ) {
+        state.drag.set(DragState::Idle);
+    }
+    state.emit_event(SpreadsheetEvent::Navigation(
+        NavigationEvent::ActiveSheetChanged {
+            from_sheet: previous,
+            to_sheet: sheet,
+        },
+    ));
+    Ok(())
+}
+
 /// Execute a [`SheetAction`] against the model and emit the appropriate events.
 pub fn execute_sheet(action: &SheetAction, model: ModelStore, state: &WorkbookState) {
     match action {
         SheetAction::Select(sheet_idx) => {
-            let previous = model.with_value(|m| m.get_selected_view().sheet);
-            if previous == *sheet_idx {
-                return;
+            if let Err(error) = select_sheet(*sheet_idx, model, state) {
+                state
+                    .status
+                    .set(Some(StatusMessage::Error(error.to_string())));
             }
-
-            // Tabs stay live during formula edit: point-mode survives the
-            // switch (the next click on the new sheet supplies a
-            // sheet-qualified ref). Every other drag is position-dependent
-            // on the outgoing sheet and is cancelled.
-            match state.drag.get_untracked() {
-                DragState::Idle | DragState::Pointing { .. } => {}
-                DragState::Selecting
-                | DragState::Extending { .. }
-                | DragState::ResizingCol { .. }
-                | DragState::ResizingRow { .. }
-                | DragState::DraggingFormulaRef { .. } => state.drag.set(DragState::Idle),
-            }
-
-            if let Err(e) = try_mutate(model, EvaluationMode::Deferred, |m| {
-                m.set_selected_sheet(*sheet_idx).map_err(SheetError::Engine)
-            }) {
-                state.status.set(Some(StatusMessage::Error(e.to_string())));
-                return;
-            }
-
-            state.emit_event(SpreadsheetEvent::Navigation(
-                NavigationEvent::ActiveSheetChanged {
-                    from_sheet: previous,
-                    to_sheet: *sheet_idx,
-                },
-            ));
         }
 
         SheetAction::Add => {
@@ -100,6 +105,13 @@ pub fn execute_sheet(action: &SheetAction, model: ModelStore, state: &WorkbookSt
         }
 
         SheetAction::Delete(sheet_idx) => {
+            let sheet_id = model.with_value(|m| {
+                m.get_model()
+                    .workbook
+                    .worksheet(*sheet_idx)
+                    .ok()
+                    .map(|sheet| iron_canvas_ironcalc::SheetId::new(sheet.sheet_id))
+            });
             if let Err(e) = try_mutate(model, EvaluationMode::Deferred, |m| {
                 m.delete_sheet(*sheet_idx).map_err(SheetError::Engine)
             }) {
@@ -107,6 +119,13 @@ pub fn execute_sheet(action: &SheetAction, model: ModelStore, state: &WorkbookSt
                 return;
             }
 
+            if let Some(sheet_id) = sheet_id {
+                let workbook_id = state.workbook_generation.get_value();
+                state
+                    .grid_navigation
+                    .update_value(|nav| nav.remove_sheet(workbook_id, sheet_id));
+            }
+            state.autoscroll.cancel();
             state.emit_event(SpreadsheetEvent::Structure(
                 StructureEvent::WorksheetDeleted { sheet: *sheet_idx },
             ));

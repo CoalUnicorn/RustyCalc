@@ -1,11 +1,14 @@
 //! Typed errors for the input action pipeline.
 //!
 //! Each category module returns its own error type so the single log point in
-//! `action::execute` carries domain context. All variants currently wrap the
-//! opaque `String` that ironcalc returns; add discriminated variants here as
-//! upstream gains structured errors or as this codebase adds its own validation.
+//! `action::execute` carries domain context. Engine errors carry the
+//! message from IronCalc.
 
 use thiserror::Error;
+
+#[derive(Debug, Error)]
+#[error("This command requires one selection area. Select one range and try again.")]
+pub struct SingleAreaRequired;
 
 /// Error from a navigation mutation (sheet switch).
 #[derive(Debug, Error)]
@@ -23,6 +26,8 @@ impl From<String> for NavError {
 /// Error from committing a cell edit to the model.
 #[derive(Debug, Error)]
 pub enum EditError {
+    #[error(transparent)]
+    Selection(#[from] SingleAreaRequired),
     #[error("edit: {0}")]
     Engine(String),
 }
@@ -36,6 +41,8 @@ impl From<String> for EditError {
 /// Error from a formatting mutation (bold, color, font size, etc.).
 #[derive(Debug, Error)]
 pub enum FormatError {
+    #[error(transparent)]
+    Selection(#[from] SingleAreaRequired),
     #[error("format: {0}")]
     Engine(String),
 }
@@ -49,6 +56,8 @@ impl From<String> for FormatError {
 /// Error from a structural mutation (delete, insert rows/cols, undo/redo).
 #[derive(Debug, Error)]
 pub enum StructError {
+    #[error(transparent)]
+    Selection(#[from] SingleAreaRequired),
     #[error("structure: {0}")]
     Engine(String),
 }
@@ -72,6 +81,8 @@ pub enum SheetError {
 /// and `Refused` is a host-authored, user-facing explanation.
 #[derive(Debug, Error)]
 pub enum LinkError {
+    #[error(transparent)]
+    Selection(#[from] SingleAreaRequired),
     #[error("{0}")]
     Engine(String),
     #[error("{0}")]

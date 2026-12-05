@@ -98,7 +98,7 @@ impl RuleRow {
         }
     }
 
-    pub fn covers(&self, selection: CellArea) -> bool {
+    pub fn covers(&self, selection: &[CellArea]) -> bool {
         self.areas
             .as_ref()
             .is_ok_and(|areas| covers(areas, selection))
@@ -118,13 +118,15 @@ impl RuleRow {
     }
 }
 
-pub(super) fn covers(areas: &[CellArea], selection: CellArea) -> bool {
-    let selection = selection.normalized();
-    areas.iter().any(|area| {
-        area.r1 <= selection.r2
-            && area.r2 >= selection.r1
-            && area.c1 <= selection.c2
-            && area.c2 >= selection.c1
+pub(super) fn covers(areas: &[CellArea], selected: &[CellArea]) -> bool {
+    selected.iter().any(|selection| {
+        let selection = selection.normalized();
+        areas.iter().any(|area| {
+            area.r1 <= selection.r2
+                && area.r2 >= selection.r1
+                && area.c1 <= selection.c2
+                && area.c2 >= selection.c1
+        })
     })
 }
 
@@ -498,17 +500,23 @@ mod tests {
     #[test]
     fn coverage_uses_all_areas_and_inclusive_bounds() {
         let areas = parse_ranges("A1:B3 D20:D65 XFD1048576").expect("Valid areas");
-        assert!(covers(&areas, CellArea::from_cell(37, 4)));
-        assert!(covers(&areas, CellArea::from_cell(65, 4)));
-        assert!(!covers(&areas, CellArea::from_cell(66, 4)));
         assert!(covers(
             &areas,
-            CellArea {
+            &[CellArea::from_cell(1, 3), CellArea::from_cell(37, 4)]
+        ));
+        assert!(covers(&areas, &[CellArea::from_cell(65, 4)]));
+        assert!(!covers(
+            &areas,
+            &[CellArea::from_cell(66, 4), CellArea::from_cell(19, 4)]
+        ));
+        assert!(covers(
+            &areas,
+            &[CellArea {
                 r1: LAST_ROW,
                 c1: LAST_COLUMN,
                 r2: 1,
                 c2: 1
-            }
+            }]
         ));
     }
 
@@ -556,7 +564,7 @@ mod tests {
         );
         assert!(row.areas.is_err());
         assert!(row.matches("blank"));
-        assert!(!row.covers(CellArea::from_cell(1, 1)));
+        assert!(!row.covers(&[CellArea::from_cell(1, 1)]));
     }
 
     #[test]

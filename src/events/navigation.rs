@@ -28,3 +28,12 @@ pub enum NavigationEvent {
         committed: bool,
     },
 }
+
+impl NavigationEvent {
+    pub(crate) fn selects_cells(&self) -> bool {
+        matches!(
+            self,
+            Self::SelectionChanged { .. } | Self::SelectionRangeChanged { .. }
+        )
+    }
+}

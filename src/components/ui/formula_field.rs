@@ -72,7 +72,7 @@ pub fn FormulaField(
 
     // Tab retains normal form navigation. Escape belongs to the drawer.
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        if ev.key() == "Enter" {
+        if ev.key() == "Enter" && !ev.is_composing() {
             ev.prevent_default();
         }
     };

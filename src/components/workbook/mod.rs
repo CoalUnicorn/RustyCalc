@@ -14,11 +14,12 @@ use crate::components::{
 };
 use crate::coord::SheetRange;
 use crate::events::{ContentEvent, SpreadsheetEvent};
-use crate::input::error::EditError;
 use crate::input::{
     edit::EditAction,
+    error::EditError,
     formula::*,
     keyboard::{KeyMod, SpreadsheetAction, classify_key, execute},
+    nav::discard_external_selection,
 };
 use crate::model::{AppClipboard, EvaluationMode, FormulaAnalyzer, PasteMode, mutate, try_mutate};
 use crate::state::{DragState, EditMode, ModelStore, StatusMessage, WorkbookState};
@@ -33,12 +34,15 @@ pub fn Workbook() -> impl IntoView {
     let clipboard_store = expect_context::<StoredValue<Option<AppClipboard>, LocalStorage>>();
 
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        if ev.key() == "Escape" && state.active_drawer.get_untracked().is_some() {
+        if ev.is_composing()
+            || ev.get_modifier_state("AltGraph")
+            || (ev.key() == "Escape" && state.active_drawer.get_untracked().is_some())
+        {
             return;
         }
-        // Don't intercept keystrokes from panel form elements (Named Ranges, etc.).
-        // Exception: the cell-editor <textarea> formula-bar must bubble Enter/Escape/Tab/Arrow
-        // up to this handler, so we only block textarea when not in editing mode.
+        // The workbook textareas suppress browser defaults and still send
+        // their edit keys here. Drawer form controls own their keys.
+        let mut workbook_editor = false;
         if let Some(target) = ev.target() {
             use wasm_bindgen::JsCast;
             if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
@@ -47,11 +51,21 @@ pub fn Workbook() -> impl IntoView {
                     return;
                 }
                 let tag = el.tag_name().to_ascii_lowercase();
-                let is_editing = state.editing_cell.get_untracked().is_some();
-                if tag == "select" || ((tag == "input" || tag == "textarea") && !is_editing) {
+                workbook_editor = state.editing_cell.get_untracked().is_some()
+                    && [state.formula_input_ref, state.cell_editor_ref]
+                        .into_iter()
+                        .any(|node| {
+                            node.get_untracked()
+                                .is_some_and(|editor| el.is_same_node(Some(&editor)))
+                        });
+                if matches!(tag.as_str(), "select" | "input" | "textarea") && !workbook_editor {
                     return;
                 }
             }
+        }
+
+        if ev.default_prevented() && !workbook_editor {
+            return;
         }
 
         let key = ev.key();
@@ -191,6 +205,10 @@ pub fn Workbook() -> impl IntoView {
                 ev.prevent_default();
             }
             SpreadsheetAction::Cut => {
+                ev.prevent_default();
+                if !crate::input::nav::require_single_area(model, &state) {
+                    return;
+                }
                 copy_to_app_clipboard(model, state, clipboard_store);
                 // Clear the selected range.
                 // Pause evaluation so each set_user_input doesn't trigger a
@@ -215,7 +233,6 @@ pub fn Workbook() -> impl IntoView {
                         affected_sheets: vec![sheet_area.sheet],
                     }),
                 ]);
-                ev.prevent_default();
             }
             SpreadsheetAction::Paste => {
                 if paste_from_clipboard(model, state, clipboard_store) {
@@ -227,6 +244,13 @@ pub fn Workbook() -> impl IntoView {
             // delegating the cancel action itself to execute().
             SpreadsheetAction::Edit(EditAction::Cancel) => {
                 clipboard_store.update_value(|c| *c = None);
+                state.autoscroll.cancel();
+                if edit_ref.is_none() {
+                    let cancel = SpreadsheetAction::Nav(crate::input::nav::NavAction::Grid(
+                        iron_canvas_core::navigation::NavigationIntent::Cancel,
+                    ));
+                    execute(&cancel, model, &state);
+                }
                 execute(&action, model, &state);
                 ev.prevent_default();
             }
@@ -265,6 +289,9 @@ fn copy_to_app_clipboard(
     state: WorkbookState,
     clipboard_store: StoredValue<Option<AppClipboard>, LocalStorage>,
 ) {
+    if !crate::input::nav::require_single_area(model, &state) {
+        return;
+    }
     model.with_value(|m| {
         if let Ok(cb) = m.copy_to_clipboard() {
             let app_cb = match AppClipboard::capture(&cb) {
@@ -302,6 +329,9 @@ fn paste_from_clipboard(
     state: WorkbookState,
     clipboard_store: StoredValue<Option<AppClipboard>, LocalStorage>,
 ) -> bool {
+    if !crate::input::nav::require_single_area(model, &state) {
+        return true;
+    }
     // Internal paste (synchronous) - from within-app Ctrl+C.
     let internal_pasted = {
         let mut pasted = false;
@@ -311,7 +341,10 @@ fn paste_from_clipboard(
                 // only partly overlaps a merged cell is rejected, and the user
                 // must see why instead of a sheet that silently did not change.
                 let result = try_mutate(model, EvaluationMode::Immediate, |m| {
-                    acb.paste(m, PasteMode::Copy)
+                    let result = acb.paste(m, PasteMode::Copy);
+                    // A tile can change selection before a later tile fails.
+                    discard_external_selection(m, &state);
+                    result
                 });
                 if let Err(error) = result {
                     state.status.set(Some(StatusMessage::Error(error)));
@@ -343,9 +376,14 @@ fn paste_from_clipboard(
                 ))));
                 return;
             }
+            if !crate::input::nav::require_single_area(model, &state) {
+                return;
+            }
             mutate(model, EvaluationMode::Immediate, |m| {
                 let area = SheetRange::from_view(m).to_ironcalc_area();
-                if let Err(e) = m.paste_csv_string(&area, &text) {
+                let result = m.paste_csv_string(&area, &text);
+                discard_external_selection(m, &state);
+                if let Err(e) = result {
                     web_sys::console::warn_1(
                         &format!("[ironcalc] paste_csv_string failed: {e}").into(),
                     );
@@ -372,4 +410,88 @@ fn paste_from_clipboard(
     }
 
     internal_pasted
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+    use crate::events::EventBus;
+    use crate::input::nav::{run_grid_command, selection_snapshot};
+    use iron_canvas_core::{CellCoord, scene_geometry::GridRange};
+    use iron_canvas_navigation::{GridCommand, SelectionMode, SelectionReveal};
+    use ironcalc_base::{UserModel, expressions::types::Area};
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    #[wasm_bindgen_test]
+    fn tiled_paste_discards_saved_selection() -> Result<(), String> {
+        Owner::new().with(|| {
+            for rejects_second_tile in [false, true] {
+                let mut model = UserModel::new_empty("Paste test", "en", "UTC", "en")?;
+                model.set_user_input(0, 1, 1, "copied")?;
+                model.set_user_input(0, 1, 2, "second cell")?;
+                model.set_selected_range(1, 1, 1, 2)?;
+                let clipboard = AppClipboard::capture(&model.copy_to_clipboard()?)?;
+                let end_col = if rejects_second_tile {
+                    model.merge_cells(&Area {
+                        sheet: 0,
+                        row: 2,
+                        column: 5,
+                        width: 2,
+                        height: 1,
+                    })?;
+                    7
+                } else {
+                    5
+                };
+
+                let model = StoredValue::new_local(model);
+                let state = WorkbookState::new(EventBus::new());
+                let clipboard = StoredValue::new_local(Some(clipboard));
+                let active = CellCoord { row: 2, col: 2 };
+                let range = GridRange {
+                    first: active,
+                    last: CellCoord {
+                        row: 2,
+                        col: end_col,
+                    },
+                };
+                for command in [
+                    GridCommand::SelectRange {
+                        active,
+                        range,
+                        reveal: SelectionReveal::PreserveViewport,
+                    },
+                    GridCommand::ToggleSelectionMode(SelectionMode::Add),
+                ] {
+                    run_grid_command(model, &state, command, false)
+                        .map_err(|error| error.to_string())?;
+                }
+                assert_eq!(
+                    selection_snapshot(model, &state).map(|snapshot| snapshot.mode()),
+                    Some(SelectionMode::Add)
+                );
+
+                assert!(paste_from_clipboard(model, state, clipboard));
+                assert_eq!(
+                    matches!(state.status.get_untracked(), Some(StatusMessage::Error(_))),
+                    rejects_second_tile
+                );
+                assert_eq!(model.with_value(|m| m.get_cell_content(0, 2, 2))?, "copied");
+                if rejects_second_tile {
+                    // Restore the former range to check for a stale selection mode.
+                    model
+                        .try_update_value(|m| -> Result<(), String> {
+                            m.set_selected_cell(2, 2)?;
+                            m.set_selected_range(2, 2, 2, end_col)
+                        })
+                        .ok_or("missing test model")??;
+                }
+                let snapshot = selection_snapshot(model, &state).ok_or("missing selection")?;
+                assert_eq!(snapshot.active_cell(), active);
+                assert_eq!(snapshot.active_target().range(), range);
+                assert_eq!(snapshot.mode(), SelectionMode::Normal);
+            }
+            Ok(())
+        })
+    }
 }

@@ -10,6 +10,8 @@ pub struct AutoscrollState {
     pub(crate) id: StoredValue<Option<i32>>,
     pub(crate) dir: StoredValue<(i32, i32)>,
     pub(crate) pos: StoredValue<(f64, f64)>,
+    pub(crate) last_tick: StoredValue<f64>,
+    pub(crate) pending_hit: StoredValue<bool>,
 }
 
 impl AutoscrollState {
@@ -18,6 +20,8 @@ impl AutoscrollState {
             id: StoredValue::new(None),
             dir: StoredValue::new((0, 0)),
             pos: StoredValue::new((0.0, 0.0)),
+            last_tick: StoredValue::new(0.0),
+            pending_hit: StoredValue::new(false),
         }
     }
 
@@ -27,5 +31,6 @@ impl AutoscrollState {
             self.id.set_value(None);
         }
         self.dir.set_value((0, 0));
+        self.pending_hit.set_value(false);
     }
 }

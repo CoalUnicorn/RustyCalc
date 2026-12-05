@@ -58,36 +58,36 @@ pub fn RangePickerInput(
 
     let is_armed = move || state.range_capture.get() == Some(target);
 
-    // Reactive capture: any selection change, while armed for this target,
-    // overwrites the field with the freshly-formatted selection.
+    let can_capture = move || {
+        capture_allowed.is_none_or(|allowed| allowed.run(()))
+            && capture_sheet_matches(
+                owner_sheet.map(|sheet| sheet.get_untracked()),
+                model.with_value(|m| m.get_selected_sheet()),
+            )
+    };
+
     Effect::new(move |_| {
-        // Subscribe to the navigation bus — this is the trigger.
-        let _ = state.events.navigation.get();
-        if state.range_capture.get_untracked() == Some(target) {
-            let selected = model.with_value(|m| m.get_selected_sheet());
-            if capture_allowed.is_some_and(|allowed| !allowed.run(()))
-                || !capture_sheet_matches(owner_sheet.map(|sheet| sheet.get_untracked()), selected)
-            {
-                state.range_capture.set(None);
-                return;
-            }
+        let events = state.events.navigation.get();
+        if state.range_capture.get_untracked() != Some(target) {
+            return;
+        }
+        if !can_capture() {
+            state.range_capture.set(None);
+            return;
+        }
+        if events
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
+            && crate::input::nav::require_single_area(model, &state)
+        {
             value.set(format.apply(model));
         }
     });
 
-    // ⊞ toggles arming. Arming this target implicitly disarms any other
-    // (the signal holds a single `Option`).
     let toggle_arm = move |_: web_sys::MouseEvent| {
-        let selected = model.with_value(|m| m.get_selected_sheet());
-        if capture_allowed.is_some_and(|allowed| !allowed.run(()))
-            || !capture_sheet_matches(owner_sheet.map(|sheet| sheet.get_untracked()), selected)
-        {
-            state.range_capture.set(None);
-            return;
-        }
         if state.range_capture.get_untracked() == Some(target) {
             state.range_capture.set(None);
-        } else {
+        } else if can_capture() && crate::input::nav::require_single_area(model, &state) {
             state.range_capture.set(Some(target));
         }
     };

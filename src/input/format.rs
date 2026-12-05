@@ -65,6 +65,7 @@ pub fn execute_format(
     model: ModelStore,
     state: &WorkbookState,
 ) -> Result<(), FormatError> {
+    crate::input::nav::check_single_area(model, state)?;
     match action {
         FormatAction::ToggleBold => {
             toggle_style(model, state, StylePath::FONT_BOLD, |ts| ts.format.bold)?;

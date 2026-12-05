@@ -6,8 +6,8 @@
 //! no workbook handle is stored.
 
 use iron_canvas::{
-    CanvasSession, DisplayCell, FormulaRefHit, OverlayState, RenderOutcome, RenderRequest,
-    RevisionToken,
+    CanvasSession, DisplayCell, FormulaRefHit, FrameCandidate, OverlayState, RenderOutcome,
+    RenderRequest, RevisionToken, SheetIndex,
 };
 use iron_canvas_canvas2d::Canvas2dSceneBackend;
 use iron_canvas_core::{
@@ -21,6 +21,9 @@ use web_sys::HtmlCanvasElement;
 
 use crate::coord::CellArea;
 
+mod worker_client;
+pub(crate) use worker_client::WorkerRender;
+
 /// Owns the scene session and its Canvas2D backend. Size and scale are fixed
 /// per instance; a resize rebuilds both.
 pub struct SceneHandle {
@@ -33,7 +36,7 @@ pub struct SceneHandle {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SceneContext {
     workbook_id: u64,
-    sheet: u32,
+    sheet: SheetIndex,
 }
 
 impl SceneHandle {
@@ -72,18 +75,46 @@ impl SceneHandle {
         web_sys::console::time_with_label(TIMER_LABEL);
         let result = self.session.render(workbook, request);
         if result.is_ok() {
-            self.committed_context = Some(SceneContext {
-                workbook_id: request.revision.workbook_id,
-                sheet: request.sheet,
-            });
+            self.update_context();
         }
         web_sys::console::time_end_with_label(TIMER_LABEL);
         result.map_err(|e| format!("{e:?}"))
     }
 
-    /// Drop backend metric caches after a font change.
-    pub fn invalidate(&mut self) {
-        self.session.invalidate();
+    pub(crate) fn prepare(
+        &self,
+        workbook: &UserModel<'_>,
+        request: &RenderRequest,
+    ) -> Result<FrameCandidate, String> {
+        self.session
+            .prepare_frame(workbook, request)
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    pub(crate) fn render_candidate(&mut self, candidate: FrameCandidate) -> Result<(), String> {
+        self.session
+            .render_prepared(candidate)
+            .map_err(|error| format!("{error:?}"))?;
+        self.update_context();
+        Ok(())
+    }
+
+    pub(crate) fn present(
+        &mut self,
+        candidate: FrameCandidate,
+        bitmap: &web_sys::ImageBitmap,
+    ) -> Result<(), iron_canvas::RenderError<wasm_bindgen::JsValue>> {
+        self.session
+            .present_external_frame(candidate, |backend| backend.present_bitmap(bitmap))?;
+        self.update_context();
+        Ok(())
+    }
+
+    fn update_context(&mut self) {
+        self.committed_context = self.session.committed_frame().map(|frame| SceneContext {
+            workbook_id: frame.revision.workbook_id,
+            sheet: frame.sheet,
+        });
     }
 
     pub fn size(&self) -> CanvasSize {
@@ -138,23 +169,34 @@ impl SceneHandle {
 
     /// Whether committed geometry belongs to the live worksheet and workbook.
     pub(crate) fn matches_context(&self, sheet: u32, workbook_id: u64) -> bool {
-        self.committed_context == Some(SceneContext { workbook_id, sheet })
+        self.committed_context
+            == Some(SceneContext {
+                workbook_id,
+                sheet: SheetIndex::new(sheet),
+            })
     }
 
-    /// Minimal origin that brings `(row, column)` fully inside the committed
-    /// scroll pane, or `None` when it already fits. Reads model extents.
-    pub fn scroll_to_show(
-        &self,
+    pub(crate) fn committed_sheet_id(&self) -> Option<iron_canvas_ironcalc::SheetId> {
+        self.session.committed_frame().map(|frame| frame.sheet_id)
+    }
+
+    pub(crate) fn input_pane(
+        &mut self,
         workbook: &UserModel<'_>,
         sheet: u32,
-        workbook_id: u64,
-        row: i32,
-        column: i32,
-    ) -> Option<(i32, i32)> {
-        if !self.matches_context(sheet, workbook_id) {
-            return None;
-        }
-        self.session.scroll_to_show(workbook, row, column)
+    ) -> Result<iron_canvas_navigation::Pane, String> {
+        let (width, height) = self.size.to_logical_extent();
+        self.session
+            .scrollable_pane(workbook, SheetIndex::new(sheet), width, height)
+            .map(Into::into)
+    }
+
+    pub(crate) fn repaint_locally(&mut self) {
+        self.session.invalidate_output();
+    }
+
+    pub(crate) fn fonts_changed(&mut self) {
+        self.session.invalidate_grid();
     }
 
     pub fn fit_column_width(
@@ -180,20 +222,6 @@ impl SceneHandle {
     }
 }
 
-/// Clamp a live requested origin so the first scrollable row and column do
-/// not overlap their frozen bands.
-pub(crate) fn clamp_viewport_origin(
-    origin: CellCoord,
-    frozen_rows: i32,
-    frozen_columns: i32,
-) -> CellCoord {
-    CellCoord {
-        row: origin.row.max(frozen_rows.saturating_add(1)),
-        col: origin.col.max(frozen_columns.saturating_add(1)),
-    }
-}
-
-/// Keep a copied range on its source sheet when building a worksheet overlay.
 pub(crate) fn clipboard_range_on_sheet(
     clipboard_sheet: u32,
     range: CellArea,
@@ -213,13 +241,9 @@ pub fn request_for(
 ) -> RenderRequest {
     let (width, height) = size.to_logical_extent();
     RenderRequest {
-        sheet,
+        sheet: SheetIndex::new(sheet),
         revision,
-        viewport: WorksheetViewport {
-            first_cell,
-            width,
-            height,
-        },
+        viewport: WorksheetViewport::aligned(first_cell, width, height),
         theme,
         overlays,
     }
