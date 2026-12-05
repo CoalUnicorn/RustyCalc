@@ -53,7 +53,8 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+# Preserve target_features for wasm-bindgen and wasm-opt.
+strip = "debuginfo"
 
 [features]
 default = ["export"]
