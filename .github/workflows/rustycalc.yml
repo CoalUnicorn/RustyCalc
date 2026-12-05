@@ -16,7 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  IRON_CANVAS_REF: 6236a6872cd90baf4280744f5331d4d84dde9c38
+  IRON_CANVAS_REF: 7c01997145f8e7eb4bdf116aee0e43adaf93cfae
 
 jobs:
   build:
