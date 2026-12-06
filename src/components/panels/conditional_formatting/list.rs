@@ -545,7 +545,7 @@ pub fn CfRuleList() -> impl IntoView {
             </div>
             <div class="cfm-list-body" node_ref=list_ref on:scroll=move |_| { if state.editing_cf_rule.get_untracked().is_none() && let Some(list) = list_ref.try_get_untracked().flatten() { scroll.set(list.scroll_top()); } }>
                 <Show when=move || !visible.get().is_empty() fallback=move || view! { <p class="cfm-empty" role="status">{empty_message}</p> }>
-                    <For each=move || visible.get() key=move |row| (state.events.metadata_seq.get_value(), row.view.index) children=move |row| {
+                    <For each=move || visible.get() key=move |row| (data.get_untracked().map(|rules| rules.owner.sheet).ok(), state.events.metadata_seq.get_value(), row.view.index) children=move |row| {
                         let index = row.view.index;
                         let selected = move || inspected.get() == Some(index);
                         let areas = row.areas.clone();
