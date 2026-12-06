@@ -55,6 +55,49 @@ pub const FORMULA_OWNED: &str =
 pub const SINGLE_CELL_ONLY: &str =
     "Select one cell. A hyperlink is set or removed one cell at a time.";
 
+const LINK_TARGET_CHANGED: &str =
+    "The selected cell changed. Close the link editor and open it on the current cell.";
+const LINK_WORKBOOK_CHANGED: &str =
+    "The workbook changed. Close the link editor and open it again.";
+
+/// The workbook and cell that own an open link editor draft.
+///
+/// The link editor seeds its fields from one cell. Capturing that cell at open
+/// keeps Apply and Delete from writing to a different cell after navigation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkTarget {
+    workbook: u64,
+    sheet: u32,
+    row: i32,
+    column: i32,
+}
+
+impl LinkTarget {
+    /// Capture the active cell and workbook generation.
+    pub fn capture(model: ModelStore, state: &WorkbookState) -> Self {
+        let address = model.with_value(CellAddress::from_view);
+        Self {
+            workbook: state.workbook_generation.get_value(),
+            sheet: address.sheet,
+            row: address.row,
+            column: address.column,
+        }
+    }
+
+    /// Check that the captured cell is still the active cell in the same
+    /// workbook. A different target refuses the action before any write.
+    fn check(self, model: ModelStore, state: &WorkbookState) -> Result<CellAddress, LinkError> {
+        if state.workbook_generation.get_value() != self.workbook {
+            return Err(LinkError::Refused(LINK_WORKBOOK_CHANGED.into()));
+        }
+        let anchor = model.with_value(CellAddress::from_view);
+        if anchor.sheet != self.sheet || anchor.row != self.row || anchor.column != self.column {
+            return Err(LinkError::Refused(LINK_TARGET_CHANGED.into()));
+        }
+        Ok(anchor)
+    }
+}
+
 /// A link action resolved against the selection.
 #[derive(Clone, Debug)]
 pub(crate) enum LinkPlan {
@@ -202,10 +245,12 @@ pub(crate) fn link_events(
     events
 }
 
-/// Apply `action` to the current selection.
+/// Apply `action` to the captured link target.
 ///
 /// Errors are forwarded as they are: the engine's own message for a rejected
-/// mutation, or a host-authored [`FORMULA_OWNED`] refusal.
+/// mutation, or a host-authored refusal. The target must still be the active
+/// cell in the same workbook; a moved selection refuses the action before any
+/// write.
 ///
 /// A label plus link Apply costs two undo entries: the label write and the
 /// link write. The engine groups them only when it receives both at once
@@ -215,12 +260,13 @@ pub(crate) fn link_events(
 /// the second entry rather than trade a clean rejection for one Undo step.
 pub fn execute_link(
     action: &LinkAction,
+    target: LinkTarget,
     model: ModelStore,
     state: &WorkbookState,
     icv: CanvasHandle,
 ) -> Result<(), LinkError> {
+    let anchor = target.check(model, state)?;
     crate::input::nav::check_single_area(model, state)?;
-    let anchor = model.with_value(CellAddress::from_view);
     let area = model.with_value(|m| CellArea::from_view(m).normalized());
     let plan = plan_link_action(
         action,
