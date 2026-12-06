@@ -360,6 +360,18 @@
 @media (max-width: 480px) {
     .cf-drawer { width: 100%; }
     .cf-drawer .cfm-field-row { flex-direction: column; align-items: stretch; }
+    /* A range field is armed: keep the worksheet visible above the drawer,
+       so a pointer can select cells and Save stays reachable below. */
+    .cf-drawer:has(.rp-arm-active) {
+        top: auto;
+        left: 0;
+        width: 100%;
+        height: auto;
+        max-height: 45vh;
+        border-left: 0;
+        border-top: 1px solid var(--border-color, #d0d7de);
+        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12);
+    }
 }
 @media (pointer: coarse) {
     .cf-drawer button { min-height: 44px; }
