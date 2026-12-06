@@ -552,37 +552,52 @@ pub fn CfRuleList() -> impl IntoView {
                         let covered = Memo::new(move |_| areas.as_ref().is_ok_and(|areas| selection.with(|selected| super::presentation::covers(areas, selected))));
                         let coverage_error = row.areas.as_ref().err().map(|error| format!("Coverage unavailable: {error}"));
                         let readonly = !row.editable;
-                        let area_text = row.view.range.clone();
+                        let description_title = row.description.clone();
+                        let area_text = Signal::stored(row.view.range.clone());
                         let can_raise = data.get_untracked().is_ok_and(|data| data.source.can_move(index as u32, PriorityMove::Raise));
                         let can_lower = data.get_untracked().is_ok_and(|data| data.source.can_move(index as u32, PriorityMove::Lower));
                         let filtered = move || selection_only.get() || !query.get().trim().is_empty();
                         let sample = match row.sample {
-                            FormatSample::Text { style } => view! { <span class="cfm-sample" style=style title="Illustrative format sample: Aa 123">"Aa 123"</span> }.into_any(),
+                            FormatSample::Text { style } => view! { <span class="cfm-sample" style=style title="Format sample">"Aa"</span> }.into_any(),
                             FormatSample::Scale { style } => view! { <span class="cfm-sample cfm-sample-scale" style=style title="Illustrative scale, low to high" aria-label="Color scale sample"></span> }.into_any(),
                             FormatSample::Bar { style } => view! { <span class="cfm-sample cfm-sample-bar" style=style title="Illustrative format: example values -5 and 10" aria-label="Data bar format sample for -5 and 10"></span> }.into_any(),
                             FormatSample::Icons(icons) => view! { <span class="cfm-sample cfm-sample-icons" title="Illustrative icons, in stored order">{icons.into_iter().map(|(symbol, color)| view! { <span style=format!("color:{color}")>{symbol}</span> }).collect_view()}</span> }.into_any(),
                         };
                         view! {
                             <article class="cfm-list-item" class:cfm-inspected=selected class:cfm-covered=move || covered.get()>
-                                <button id=format!("cf-rule-{index}") class="cfm-rule-select" aria-pressed=move || selected().to_string() on:click=move |_| inspect_rule(index)>
-                                    <span class="cfm-rule-position">{format!("Rule {} · Priority {}", row.position, row.view.priority)}</span>
-                                    <span class="cfm-item-label">{row.description}</span>
-                                    <span class="cfm-item-range">{row.view.range}</span>
-                                    <super::inspection::CfAreaLabels text=Signal::derive(move || area_text.clone()) />
-                                    <span class="cfm-coverage" style:visibility=move || if covered.get() { "visible" } else { "hidden" }>"Covers selection"</span>
-                                </button>
-                                <div class="cfm-rule-details">
-                                    {sample}
-                                    <span class="cfm-rule-flags">{row.flags.join(" · ")}</span>
+                                <div class="cfm-priority" role="group" aria-label=format!("Rule priority {}", row.position)>
+                                    <button class="cfm-item-raise" aria-label="Raise rule priority" title="Raise rule priority" disabled=move || !can_raise || filtered() on:click=move |_| move_rule(index, PriorityMove::Raise)>
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
+                                    </button>
+                                    <span class="cfm-rule-position" title=format!("Priority order {} (stored priority {})", row.position, row.view.priority)>{row.position}</span>
+                                    <button class="cfm-item-lower" aria-label="Lower rule priority" title="Lower rule priority" disabled=move || !can_lower || filtered() on:click=move |_| move_rule(index, PriorityMove::Lower)>
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                                    </button>
                                 </div>
-                                {coverage_error.map(|error| view! { <p class="cfm-rule-warning">{error}</p> })}
-                                {readonly.then(|| view! { <p class="cfm-rule-warning">"Read-only: this imported date rule has no editor. Its dates are preserved."</p> })}
-                                <div class="cfm-rule-actions">
-                                    <button class="cfm-item-edit" disabled=readonly on:click=move |_| edit_rule(index)>"Edit"</button>
-                                    <button class="cfm-item-duplicate" disabled=readonly on:click=move |_| duplicate_rule(index)>"Duplicate"</button>
-                                    <button class="cfm-item-raise" aria-label="Raise rule priority" disabled=move || !can_raise || filtered() on:click=move |_| move_rule(index, PriorityMove::Raise)>"Raise"</button>
-                                    <button class="cfm-item-lower" aria-label="Lower rule priority" disabled=move || !can_lower || filtered() on:click=move |_| move_rule(index, PriorityMove::Lower)>"Lower"</button>
-                                    <button class="cfm-item-delete" on:click=move |_| delete_rule(index)>"Delete"</button>
+                                <button id=format!("cf-rule-{index}") class="cfm-rule-select" aria-pressed=move || selected().to_string() on:click=move |_| inspect_rule(index)>
+                                    {sample}
+                                    <span class="cfm-rule-details">
+                                        <span class="cfm-item-label" id=format!("cf-rule-label-{index}") title=description_title>{row.description}</span>
+                                        <span class="cfm-item-range">{row.view.range}</span>
+                                        <span class="cfm-rule-flags">{row.flags.join(" · ")}</span>
+                                        <span class="cfm-coverage" hidden=move || !covered.get()>"Covers selection"</span>
+                                        {coverage_error.map(|error| view! { <span class="cfm-rule-warning">{error}</span> })}
+                                        {readonly.then(|| view! { <span class="cfm-rule-warning">"Read-only: this imported date rule has no editor. Its dates are preserved."</span> })}
+                                    </span>
+                                    <Show when=selected>
+                                        <super::inspection::CfAreaLabels text=area_text />
+                                    </Show>
+                                </button>
+                                <div class="cfm-rule-actions" role="group" aria-labelledby=format!("cf-rule-label-{index}")>
+                                    <button class="cfm-item-edit" aria-label="Edit rule" title="Edit rule" disabled=readonly on:click=move |_| edit_rule(index)>
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8a2.8 2.8 0 0 0-4-4Z M14 6l4 4"/></svg>
+                                    </button>
+                                    <button class="cfm-item-duplicate" aria-label="Duplicate rule" title="Duplicate rule" disabled=readonly on:click=move |_| duplicate_rule(index)>
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></svg>
+                                    </button>
+                                    <button class="cfm-item-delete" aria-label="Delete rule" title="Delete rule" on:click=move |_| delete_rule(index)>
+                                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7"/></svg>
+                                    </button>
                                 </div>
                             </article>
                         }
