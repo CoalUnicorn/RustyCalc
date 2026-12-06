@@ -226,10 +226,10 @@ impl WorkbookState {
                 self.cf_draft_inspection.set(None);
                 self.editing_cf_rule.set(None);
                 self.active_drawer.set(destination);
-                Self::focus_cf_element(if destination == Some(ActiveDrawer::NamedRanges) {
-                    "named-ranges-open"
-                } else {
-                    "cf-open"
+                Self::focus_cf_element(match destination {
+                    Some(ActiveDrawer::ConditionalFormatting) => "cf-new",
+                    Some(ActiveDrawer::NamedRanges) => "named-ranges-open",
+                    None => "cf-open",
                 });
             }
         }
