@@ -228,7 +228,7 @@ impl WorkbookState {
                 self.active_drawer.set(destination);
                 Self::focus_cf_element(match destination {
                     Some(ActiveDrawer::ConditionalFormatting) => "cf-new",
-                    Some(ActiveDrawer::NamedRanges) => "named-ranges-open",
+                    Some(ActiveDrawer::NamedRanges) => "named-ranges-new",
                     None => "cf-open",
                 });
             }

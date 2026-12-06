@@ -264,7 +264,7 @@ pub fn NamedRangeForm() -> impl IntoView {
                         "Select a row to edit, or create a new defined name."
                     </p>
                     <div class="nrm-btns">
-                        <button class="nrm-btn-primary" on:click=on_new>
+                        <button id="named-ranges-new" class="nrm-btn-primary" on:click=on_new>
                             "+ New"
                         </button>
                     </div>

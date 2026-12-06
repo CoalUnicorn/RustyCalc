@@ -110,12 +110,20 @@
     font-size: 18px;
     color: var(--text-dim);
     padding: 5px;
+    border: 0;
     border-radius: 3px;
+    background: transparent;
+    cursor: pointer;
     line-height: 1;
 }
 
 .tab-bar .tab-dots:hover {
     background: var(--bg-hover-strong);
+}
+
+.tab-bar .tab-dots:focus-visible {
+    outline: 2px solid var(--accent, #0969da);
+    outline-offset: 1px;
 }
 
 /* Colored accent bar at the bottom of the tab */

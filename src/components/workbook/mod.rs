@@ -51,6 +51,14 @@ pub fn Workbook() -> impl IntoView {
                     return;
                 }
                 let tag = el.tag_name().to_ascii_lowercase();
+                // A focused button or link owns Enter, Space and Tab. Let the
+                // browser activate it or move focus instead of routing the key
+                // to the grid.
+                if matches!(tag.as_str(), "button" | "a")
+                    && matches!(ev.key().as_str(), "Enter" | " " | "Tab")
+                {
+                    return;
+                }
                 workbook_editor = state.editing_cell.get_untracked().is_some()
                     && [state.formula_input_ref, state.cell_editor_ref]
                         .into_iter()

@@ -175,7 +175,8 @@ pub fn ColorPicker(
 
             view! {
                 <div class=container_class node_ref=container_ref>
-                    <div
+                    <button
+                        type="button"
                         class="ctx-item cp-trigger"
                         on:click=move |ev: web_sys::MouseEvent| {
                             ev.stop_propagation();
@@ -183,7 +184,7 @@ pub fn ColorPicker(
                         }
                     >
                         {children()}
-                    </div>
+                    </button>
                     <Show when=move || picker_open.get()>
                         <div class="cp-inline">
                             <ColorPickerPanel

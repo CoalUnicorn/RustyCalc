@@ -25,7 +25,12 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    width: 100%;
     padding: 8px 14px;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
     cursor: pointer;
     color: var(--text-primary);
     white-space: nowrap;
@@ -33,6 +38,11 @@
 
 .ctx .ctx-item:hover {
     background: var(--bg-hover);
+}
+
+.ctx .ctx-item:focus-visible {
+    outline: 2px solid var(--accent, #0969da);
+    outline-offset: -2px;
 }
 
 .ctx .ctx-item.destructive {
