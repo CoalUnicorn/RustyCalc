@@ -183,16 +183,17 @@ pub fn CfRuleList() -> impl IntoView {
     let inspected = Signal::derive(move || {
         state
             .cf_inspection
-            .get()
-            .map(|inspection| inspection.index as usize)
+            .read()
+            .with(|saved| saved.as_ref().map(|rule| rule.index as usize))
     });
     let scroll = RwSignal::new(0);
     let list_ref = NodeRef::<leptos::html::Div>::new();
-    let sheet = Memo::new(move |_| {
+    let active_cell = Memo::new(move |_| {
         let _ = state.events.navigation.get();
         let _ = state.events.structure.get();
-        model.with_value(|model| model.get_selected_sheet())
+        model.with_value(CellAddress::from_view)
     });
+    let sheet = Memo::new(move |_| active_cell.get().sheet);
     let selection = Memo::new(move |_| {
         let _ = state.events.navigation.get();
         let _ = state.events.structure.get();
@@ -319,6 +320,35 @@ pub fn CfRuleList() -> impl IntoView {
             state.status.set(Some(StatusMessage::Error(error)));
         }
     };
+    // Follow the active cell. A manual rule choice survives scrolling and filtering.
+    Effect::watch(
+        move || active_cell.get(),
+        move |cell, previous, _| {
+            if previous.is_none_or(|last| last.sheet != cell.sheet)
+                || state.editing_cf_rule.with_untracked(Option::is_some)
+            {
+                return;
+            }
+            let area = CellArea::from_cell(cell.row, cell.column);
+            let index = data.with_untracked(|rules| {
+                // IronCalc lists rules in priority order. Include rules hidden by a filter.
+                rules
+                    .as_ref()
+                    .ok()?
+                    .rows
+                    .iter()
+                    .find(|row| row.covers(&[area]))
+                    .map(|row| row.view.index)
+            });
+            if index != inspected.get_untracked() {
+                match index {
+                    Some(index) => inspect_rule(index),
+                    None => state.cf_inspection.set(None),
+                }
+            }
+        },
+        false,
+    );
     let delete_rule = move |index: usize| {
         let result = checked_data(index).and_then(|data| {
             try_mutate(model, EvaluationMode::Immediate, |model| {

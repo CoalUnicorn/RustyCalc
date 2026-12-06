@@ -440,6 +440,31 @@ async fn cf_invalid_draft_and_replacement_clear_marks_without_losing_saved_inspe
         .expect("update draft range");
     wait_for_commit(&fixture, previous).await;
     assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 1);
+    // A grid selection during editing keeps the draft preview and its saved rule.
+    let previous = fixture.state.committed_frame.get_untracked();
+    let cell = CellCoord { row: 2, col: 3 };
+    run_grid_command(
+        fixture.model,
+        &fixture.state,
+        GridCommand::Select {
+            anchor: cell,
+            focus: cell,
+            reveal: SelectionReveal::PreserveViewport,
+        },
+        true,
+    )
+    .unwrap();
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(
+        fixture.state.overlays.get_untracked().range_marks[0].range,
+        crate::coord::CellArea {
+            r1: 2,
+            c1: 6,
+            r2: 4,
+            c2: 8
+        }
+        .into()
+    );
     let previous = fixture.state.committed_frame.get_untracked();
     range_input.set_value("F2:H4 INVALID");
     range_input
@@ -574,4 +599,112 @@ async fn multiple_areas_share_the_paint_selection_and_block_single_area_edits() 
         assert_eq!(model.get_cell_content(0, 2, 2).unwrap(), "2");
     });
     assert!(fixture.state.editing_cell.get_untracked().is_none());
+}
+
+#[wasm_bindgen_test]
+async fn cf_inspection_follows_the_active_cell_and_clears_old_pixels() {
+    use crate::coord::CellArea;
+    use crate::state::ActiveDrawer;
+    use ironcalc_base::{cf_types::CfRuleInput, types::Dxf};
+
+    let mut model = empty_model();
+    for range in ["B2 B4", "C2 B2"] {
+        model
+            .add_conditional_formatting(
+                0,
+                range,
+                CfRuleInput::Blanks {
+                    format: Dxf::default(),
+                    stop_if_true: false,
+                },
+            )
+            .expect("add a rule covering B2");
+    }
+    let fixture = mount_worksheet(model);
+    wait_for_frame(&fixture, 0, 0).await;
+    fixture
+        .state
+        .active_drawer
+        .set(Some(ActiveDrawer::ConditionalFormatting));
+    next_frame().await;
+    let canvas = document()
+        .query_selector(".ws-grid")
+        .unwrap()
+        .unwrap()
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .unwrap();
+    // A1 has no rule. Use its unmarked frame as the pixel reference.
+    let baseline = canvas.to_data_url().unwrap();
+    let revision = fixture.state.render_revision.get_untracked();
+    let select = |row, col| {
+        let cell = CellCoord { row, col };
+        run_grid_command(
+            fixture.model,
+            &fixture.state,
+            GridCommand::Select {
+                anchor: cell,
+                focus: cell,
+                reveal: SelectionReveal::PreserveViewport,
+            },
+            true,
+        )
+        .expect("select worksheet cell");
+    };
+    let button = document()
+        .get_element_by_id("cf-rule-0")
+        .unwrap()
+        .dyn_into::<web_sys::HtmlElement>()
+        .unwrap();
+    let previous = fixture.state.committed_frame.get_untracked();
+    button.click();
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(fixture.state.overlays.get_untracked().range_marks.len(), 2);
+    assert!(
+        canvas.to_data_url().unwrap() != baseline,
+        "inspection paints the two areas"
+    );
+    let previous = fixture.state.committed_frame.get_untracked();
+    select(2, 2);
+    wait_for_commit(&fixture, previous).await;
+    assert_eq!(
+        document()
+            .query_selector(".cfm-rule-select[aria-pressed=true]")
+            .unwrap()
+            .unwrap()
+            .id(),
+        "cf-rule-1",
+        "inspect the first rule in priority order"
+    );
+    let overlays = fixture.state.overlays.get_untracked();
+    assert_eq!(
+        overlays
+            .range_marks
+            .iter()
+            .map(|mark| CellArea::from(mark.range))
+            .collect::<Vec<_>>(),
+        [CellArea::from_cell(2, 3), CellArea::from_cell(2, 2)]
+    );
+    let previous = fixture.state.committed_frame.get_untracked();
+    select(1, 1);
+    wait_for_commit(&fixture, previous).await;
+    assert!(
+        fixture
+            .state
+            .overlays
+            .get_untracked()
+            .range_marks
+            .is_empty(),
+        "A1 still shows the previous rule's marks"
+    );
+    assert_eq!(
+        document()
+            .query_selector(".cfm-rule-select[aria-pressed=true]")
+            .unwrap(),
+        None
+    );
+    assert!(
+        canvas.to_data_url().unwrap() == baseline,
+        "returning to A1 restores its unmarked pixels"
+    );
+    assert_eq!(fixture.state.render_revision.get_untracked(), revision);
 }
