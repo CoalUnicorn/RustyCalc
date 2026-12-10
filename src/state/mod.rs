@@ -21,5 +21,7 @@ pub use named_range::EditingDefinedName;
 pub use split::Split;
 pub use status::StatusMessage;
 pub use workbook_state::{
-    ActiveDrawer, CfRuleEditState, ModelStore, RangeCaptureTarget, WorkbookState,
+    ActiveDrawer, CfFormulaField, CfRuleEditState, ModelStore, RangeCaptureTarget, WorkbookState,
 };
+
+pub(crate) use workbook_state::CfExit;

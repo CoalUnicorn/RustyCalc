@@ -47,7 +47,9 @@ pub fn InlineRenameInput(
     class: &'static str,
 ) -> impl IntoView {
     let input_ref = NodeRef::<leptos::html::Input>::new();
-    let committed = RwSignal::new(false);
+    // A plain flag, not a signal: blur can fire after the input is disposed,
+    // and a disposed reactive value panics on access.
+    let committed = std::rc::Rc::new(std::cell::Cell::new(false));
     let original = value.clone();
 
     // Auto-focus and select all text once the element is in the DOM.
@@ -63,49 +65,55 @@ pub fn InlineRenameInput(
 
     let original_for_esc = original.clone();
 
-    let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        ev.stop_propagation();
-        match ev.key().as_str() {
-            "Enter" => {
-                ev.prevent_default();
-                if committed.get_untracked() {
-                    return;
+    let on_keydown = {
+        let committed = committed.clone();
+        move |ev: web_sys::KeyboardEvent| {
+            ev.stop_propagation();
+            match ev.key().as_str() {
+                "Enter" => {
+                    ev.prevent_default();
+                    if committed.get() {
+                        return;
+                    }
+                    committed.set(true);
+                    let new_value = ev
+                        .target()
+                        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                        .map(|i| i.value())
+                        .unwrap_or_default();
+                    on_commit.run(new_value);
                 }
-                committed.set(true);
-                let new_value = ev
-                    .target()
-                    .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-                    .map(|i| i.value())
-                    .unwrap_or_default();
-                on_commit.run(new_value);
+                "Escape" => {
+                    ev.prevent_default();
+                    if committed.get() {
+                        return;
+                    }
+                    committed.set(true);
+                    if let Some(cancel) = on_cancel {
+                        cancel.run(());
+                    } else {
+                        on_commit.run(original_for_esc.clone());
+                    }
+                }
+                _ => {}
             }
-            "Escape" => {
-                ev.prevent_default();
-                if committed.get_untracked() {
-                    return;
-                }
-                committed.set(true);
-                if let Some(cancel) = on_cancel {
-                    cancel.run(());
-                } else {
-                    on_commit.run(original_for_esc.clone());
-                }
-            }
-            _ => {}
         }
     };
 
-    let on_blur = move |ev: web_sys::FocusEvent| {
-        if committed.get_untracked() {
-            return;
+    let on_blur = {
+        let committed = committed.clone();
+        move |ev: web_sys::FocusEvent| {
+            if committed.get() {
+                return;
+            }
+            committed.set(true);
+            let new_value = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+                .map(|i| i.value())
+                .unwrap_or_default();
+            on_commit.run(new_value);
         }
-        committed.set(true);
-        let new_value = ev
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-            .map(|i| i.value())
-            .unwrap_or_default();
-        on_commit.run(new_value);
     };
 
     view! {

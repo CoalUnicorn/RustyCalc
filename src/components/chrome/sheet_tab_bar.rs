@@ -192,11 +192,14 @@ fn SheetTab(
                     class="tab-rename"
                 />
             </Show>
-            <span
+            <button
+                type="button"
                 class="tab-dots"
+                title="Sheet menu"
+                aria-label="Sheet menu"
                 on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
                 on:click=on_menu_toggle
-            >"≓"</span>
+            >"≓"</button>
             <div class="tab-color" style=color_bar_style />
             <ContextMenu open=menu_open set_open=set_menu_open pos=menu_pos above_anchor=true>
                 <ContextMenuItem on_click=on_rename icon="✏">"Rename"</ContextMenuItem>

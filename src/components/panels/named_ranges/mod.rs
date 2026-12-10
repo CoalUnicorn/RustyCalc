@@ -31,6 +31,7 @@ pub fn NamedRangesDialog() -> impl IntoView {
         }
         state.editing_named_range.set(None);
         state.active_drawer.set(None);
+        WorkbookState::focus_cf_element("named-ranges-open");
     });
 
     view! {
@@ -39,6 +40,7 @@ pub fn NamedRangesDialog() -> impl IntoView {
                 title="Manage Named Ranges"
                 on_close=close
                 width=DrawerWidth::Large
+                class="nrm-drawer"
             >
                 <div class="nrm">
                     <NamedRangesList />

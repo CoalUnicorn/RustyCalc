@@ -1,9 +1,10 @@
 //! Anchored floating panel — used by domain components that need a panel
 //! positioned at absolute viewport coordinates with click-outside dismiss.
 
-use leptos::prelude::*;
+use leptos::{ev::keydown, prelude::*};
 use leptos_use::{
-    UseElementSizeReturn, UseWindowSizeReturn, on_click_outside, use_element_size, use_window_size,
+    UseElementSizeReturn, UseEventListenerOptions, UseWindowSizeReturn, on_click_outside,
+    use_document, use_element_size, use_event_listener_with_options, use_window_size,
 };
 
 /// Floating panel positioned at absolute viewport coordinates, dismissed
@@ -52,6 +53,20 @@ pub fn Popover(
     children: Children,
 ) -> impl IntoView {
     let panel_ref = NodeRef::<leptos::html::Div>::new();
+
+    // Capture before document-level drawer listeners, regardless of mount order.
+    let _ = use_event_listener_with_options(
+        use_document(),
+        keydown,
+        move |ev: web_sys::KeyboardEvent| {
+            if ev.key() == "Escape" && !ev.default_prevented() && open.get_untracked() {
+                ev.prevent_default();
+                ev.stop_immediate_propagation();
+                set_open.set(false);
+            }
+        },
+        UseEventListenerOptions::default().capture(true),
+    );
 
     // A persistent panel (a floating window, for example) opts out: it closes
     // only through its own close action, never because the user clicked the

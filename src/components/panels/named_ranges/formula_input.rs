@@ -16,7 +16,7 @@ use crate::components::ui::formula_field::FormulaField;
 use crate::input::formula::sync_edit;
 use crate::model::SheetRoster;
 use crate::model::frontend_model::DefinedNameManager;
-use crate::state::{ModelStore, WorkbookState};
+use crate::state::{ModelStore, RangeCaptureTarget, WorkbookState};
 
 #[component]
 pub fn FormulaInput() -> impl IntoView {
@@ -56,6 +56,10 @@ pub fn FormulaInput() -> impl IntoView {
     // Every keystroke flows back through `sync_edit`, which re-runs analysis and
     // updates text + cursor + analysis on `editing_named_range` in lockstep.
     let on_input = Callback::new(move |(value, cursor): (String, usize)| {
+        // Manual typing owns the formula. A grid selection must not replace it.
+        if state.range_capture.get_untracked() == Some(RangeCaptureTarget::NamedRange) {
+            state.range_capture.set(None);
+        }
         analyzer_inputs.with_untracked(|(sheet_names, defined_names)| {
             sync_edit(
                 state.editing_named_range,

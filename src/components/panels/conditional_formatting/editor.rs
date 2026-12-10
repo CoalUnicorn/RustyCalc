@@ -22,12 +22,13 @@ use crate::input::formula::{analyze_formula, splice_ref, utf16_offset_to_byte};
 use crate::model::frontend_model::DefinedNameManager;
 use crate::model::style_types::HexColor;
 use crate::model::{EvaluationMode, SheetRoster, try_mutate};
-use crate::state::{ModelStore, RangeCaptureTarget, StatusMessage, WorkbookState};
+use crate::state::{
+    CfExit, CfFormulaField, ModelStore, RangeCaptureTarget, StatusMessage, WorkbookState,
+};
 
 /// Seed a UI color picker from a CF rule color, resolved against the
-/// workbook theme (`""` for `Color::None`). Saving writes back `Color::Rgb`,
-/// so editing a theme-colored rule pins it to its current hex — same
-/// behavior as Excel's picker.
+/// workbook theme (`""` for `Color::None`). Draft patching preserves the
+/// stored color until the user changes its picker.
 fn color_to_str(model: ModelStore, c: &Color) -> String {
     model.with_value(|m| m.resolve_color(c))
 }
@@ -251,18 +252,6 @@ fn icon_to_str(icon: &Icon) -> &'static str {
     }
 }
 
-fn cfvo_from_ui(kind: &str, value: &str) -> Option<Cfvo> {
-    match kind {
-        "min" => Some(Cfvo::Min),
-        "max" => Some(Cfvo::Max),
-        "number" => Some(Cfvo::Number(value.trim().parse().unwrap_or(0.0))),
-        "percent" => Some(Cfvo::Percent(value.trim().parse().unwrap_or(0.0))),
-        "percentile" => Some(Cfvo::Percentile(value.trim().parse().unwrap_or(50.0))),
-        "formula" => Some(Cfvo::Formula(value.to_string())),
-        _ => None, // "auto"
-    }
-}
-
 fn cfvo_to_ui(cfvo: &Option<Cfvo>) -> (&'static str, String) {
     match cfvo {
         None => ("auto", String::new()),
@@ -303,27 +292,38 @@ struct IconRow {
     value: RwSignal<String>,
     color: RwSignal<String>,
     strict: RwSignal<bool>,
+    source: StoredValue<Option<(IconThreshold, IconThreshold)>>,
 }
 
-/// One Cfvo threshold slot: kind select + value field (hidden for the fixed
-/// kinds). `endpoint` is the rule-end this slot can pin ("min" offers
-/// "Lowest Value", "max" offers "Highest Value"); "auto" maps to `None` and
-/// is omitted where the schema requires a concrete Cfvo (icon thresholds).
+#[derive(Clone, Copy, PartialEq)]
+struct ScaleRow {
+    id: usize,
+    kind: RwSignal<String>,
+    value: RwSignal<String>,
+    color: RwSignal<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RatingRow {
+    id: usize,
+    kind: RwSignal<String>,
+    value: RwSignal<String>,
+    inclusive: RwSignal<bool>,
+}
+
+/// One threshold kind and raw value. Automatic is available only for bar bounds.
 #[component]
 fn CfvoField(
     label: &'static str,
-    endpoint: &'static str,
+    field: CfFormulaField,
     kind: RwSignal<String>,
     value: RwSignal<String>,
     #[prop(default = true)] allow_auto: bool,
 ) -> impl IntoView {
-    let endpoint_label = if endpoint == "min" {
-        "Lowest Value"
-    } else {
-        "Highest Value"
-    };
-    let mut options: Vec<(&'static str, &'static str)> = vec![
-        (endpoint, endpoint_label),
+    let state = expect_context::<WorkbookState>();
+    let mut options = vec![
+        ("min", "Lowest value"),
+        ("max", "Highest value"),
         ("number", "Number"),
         ("percent", "Percent"),
         ("percentile", "Percentile"),
@@ -337,8 +337,11 @@ fn CfvoField(
         <div class="cfm-field">
             <label class="cfm-label">{label}</label>
             <select
-                class="cfm-select"
-                on:change=move |ev| kind.set(event_target_value(&ev))
+                class="cfm-select" aria-label=format!("{label} kind")
+                on:change=move |ev| {
+                    state.range_capture.set(None);
+                    kind.set(event_target_value(&ev));
+                }
             >
                 {options.into_iter().map(|(val, lab)| {
                     let val = val.to_string();
@@ -350,13 +353,12 @@ fn CfvoField(
                 }).collect::<Vec<_>>()}
             </select>
             <Show when=value_visible>
-                <input
-                    class="cfm-input"
-                    type="text"
-                    prop:value=value
-                    on:input=move |ev| value.set(event_target_value(&ev))
-                    placeholder="e.g. 50"
-                />
+                <Show when=move || kind.get() == "formula" fallback=move || view! {
+                    <input class="cfm-input" type="text" aria-label=format!("{label} value") prop:value=value
+                        on:input=move |ev| value.set(event_target_value(&ev)) placeholder="e.g. 50" />
+                }>
+                    <super::formula_value::CfFormulaValue value=value field=field />
+                </Show>
             </Show>
         </div>
     }
@@ -367,7 +369,11 @@ pub fn CfRuleEditor() -> impl IntoView {
     let state = expect_context::<WorkbookState>();
     let model = expect_context::<ModelStore>();
 
+    use super::families::{self, Family};
     let selected_rule_type = RwSignal::new("cell_is".to_string());
+    let cell_kind = RwSignal::new("cell_is".to_string());
+    let icons_kind = RwSignal::new("icon_set".to_string());
+    let save_error = RwSignal::new(None::<String>);
     let selected_operator = RwSignal::new("greater_than".to_string());
     let range_text = RwSignal::new(String::new());
     let formula_text = RwSignal::new(String::new());
@@ -389,19 +395,65 @@ pub fn CfRuleEditor() -> impl IntoView {
     // Icon-set rows need stable keys across add/remove, so each allocation
     // takes a fresh id from this counter.
     let icon_row_seq = StoredValue::new(0usize);
+    let editor_owner = StoredValue::new_local(
+        Owner::current().expect("The conditional formatting editor has a reactive owner"),
+    );
     let alloc_icon_row =
         move |icon: &str, kind: &str, value: &str, color: &str, strict: bool| -> IconRow {
             let id = icon_row_seq.get_value();
             icon_row_seq.set_value(id + 1);
-            IconRow {
-                id,
-                icon: RwSignal::new(icon.to_string()),
-                kind: RwSignal::new(kind.to_string()),
-                value: RwSignal::new(value.to_string()),
-                color: RwSignal::new(color.to_string()),
-                strict: RwSignal::new(strict),
-            }
+            // The outgoing form can still read these fields when the load effect reruns.
+            editor_owner.with_value(|owner| {
+                owner.with(|| IconRow {
+                    id,
+                    icon: RwSignal::new(icon.to_string()),
+                    kind: RwSignal::new(kind.to_string()),
+                    value: RwSignal::new(value.to_string()),
+                    color: RwSignal::new(color.to_string()),
+                    strict: RwSignal::new(strict),
+                    source: StoredValue::new(None),
+                })
+            })
         };
+    let alloc_scale_row = move |stop: &ColorScaleThreshold| -> ScaleRow {
+        let id = icon_row_seq.get_value();
+        icon_row_seq.set_value(id + 1);
+        let (kind, value) = cfvo_to_ui(&Some(stop.cfvo.clone()));
+        editor_owner.with_value(|owner| {
+            owner.with(|| ScaleRow {
+                id,
+                kind: RwSignal::new(kind.into()),
+                value: RwSignal::new(value),
+                color: RwSignal::new(color_to_str(model, &stop.color)),
+            })
+        })
+    };
+    let scale_rows = RwSignal::new(
+        families::scale_preset(0, false)
+            .iter()
+            .map(alloc_scale_row)
+            .collect::<Vec<_>>(),
+    );
+    let scale_midpoint = StoredValue::new(None::<ScaleRow>);
+    let alloc_rating_row = move |cfvo: &Cfvo, inclusive: bool| -> RatingRow {
+        let id = icon_row_seq.get_value();
+        icon_row_seq.set_value(id + 1);
+        let (kind, value) = cfvo_to_ui(&Some(cfvo.clone()));
+        editor_owner.with_value(|owner| {
+            owner.with(|| RatingRow {
+                id,
+                kind: RwSignal::new(kind.into()),
+                value: RwSignal::new(value),
+                inclusive: RwSignal::new(inclusive),
+            })
+        })
+    };
+    let rating_rows = RwSignal::new(
+        (0..5)
+            .map(|index| alloc_rating_row(&Cfvo::Percent(index as f64 * 20.0), true))
+            .collect::<Vec<_>>(),
+    );
+    let rating_show_value = RwSignal::new(true);
     // Excel's default 3-arrow set, lowest bucket first.
     let icon_rows = RwSignal::new(vec![
         alloc_icon_row("arrow_down", "percent", "0", "#e53935", true),
@@ -414,7 +466,6 @@ pub fn CfRuleEditor() -> impl IntoView {
     let rating_max = RwSignal::new("5".to_string());
     // Original thresholds of the rule being edited; reused on save while the
     // count is unchanged so imported custom stops survive a round-trip.
-    let rating_thresholds = RwSignal::new(Vec::<(Cfvo, bool)>::new());
     let stop_if_true = RwSignal::new(false);
     let fill_color = RwSignal::new("#a5d6a7".to_string());
     let font_color = RwSignal::new("#000000".to_string());
@@ -470,11 +521,19 @@ pub fn CfRuleEditor() -> impl IntoView {
     // analyzes as NotFormula -> no refs, no error class.
     let analyzer_ctx = Memo::new(move |_| {
         let _ = state.events.content.get();
+        let _ = state.events.structure.get();
+        let edit = state.editing_cf_rule.get();
         model.with_value(|m| {
             (
                 m.get_sheet_names(),
                 m.get_defined_names(),
-                CellAddress::from_view(m),
+                CellAddress {
+                    sheet: edit
+                        .as_ref()
+                        .map_or_else(|| m.get_selected_sheet(), |e| e.sheet),
+                    row: 1,
+                    column: 1,
+                },
             )
         })
     });
@@ -510,11 +569,20 @@ pub fn CfRuleEditor() -> impl IntoView {
         cf_formula_prev_span.set(None);
     });
 
+    let can_capture = move || {
+        state.editing_cf_rule.get_untracked().is_some_and(|edit| {
+            edit.owner.can_capture(
+                state.workbook_generation.get_value(),
+                state.events.cf_structure_seq.get_value(),
+                model.with_value(|m| m.get_selected_sheet()),
+            )
+        })
+    };
     let cf_formula_armed = move || state.range_capture.get() == Some(RangeCaptureTarget::CfFormula);
     let toggle_formula_arm = move |_: web_sys::MouseEvent| {
         if state.range_capture.get_untracked() == Some(RangeCaptureTarget::CfFormula) {
             state.range_capture.set(None);
-        } else if crate::input::nav::require_single_area(model, &state) {
+        } else if can_capture() && crate::input::nav::require_single_area(model, &state) {
             cf_formula_prev_span.set(None);
             state.range_capture.set(Some(RangeCaptureTarget::CfFormula));
         }
@@ -532,12 +600,15 @@ pub fn CfRuleEditor() -> impl IntoView {
         {
             return;
         }
-        if state.range_capture.get_untracked() != Some(RangeCaptureTarget::CfFormula)
-            || !crate::input::nav::require_single_area(model, &state)
-        {
+        if state.range_capture.get_untracked() != Some(RangeCaptureTarget::CfFormula) {
             return;
         }
-        if state.editing_cf_rule.get_untracked().is_none() {
+        if !can_capture() {
+            state.range_capture.set(None);
+            cf_formula_prev_span.set(None);
+            return;
+        }
+        if !crate::input::nav::require_single_area(model, &state) {
             return;
         }
         // The grid selection as a relative A1 reference (e.g. "A1" / "A1:C10").
@@ -588,9 +659,255 @@ pub fn CfRuleEditor() -> impl IntoView {
         stop_if_true.set(s);
     };
 
+    // Keep the loaded control projection separate from the complete source rule.
+    let baseline = RwSignal::new(None::<CfRuleInput>);
+    let build_rule = move || -> Result<CfRuleInput, String> {
+        let format = Dxf {
+            font: if bold.get() || !font_color.get().is_empty() {
+                let mut f = DxfFont::default();
+                if bold.get() {
+                    f.b = Some(true);
+                }
+                if !font_color.get().is_empty() {
+                    f.color = Color::from_rgb(&font_color.get()).unwrap_or(Color::None);
+                }
+                Some(f)
+            } else {
+                None
+            },
+            fill: if fill_color.get().is_empty() {
+                None
+            } else {
+                Some(Fill {
+                    color: Color::from_rgb(&fill_color.get()).unwrap_or(Color::None),
+                })
+            },
+            ..Default::default()
+        };
+
+        Ok(match selected_rule_type.get().as_str() {
+            "cell_is" => CfRuleInput::CellIs {
+                operator: operator_from_str(&selected_operator.get()),
+                formula: formula_text.get(),
+                formula2: if formula2_visible.get() {
+                    Some(formula2_text.get())
+                } else {
+                    None
+                },
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "formula" => CfRuleInput::Formula {
+                formula: formula_text.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "text" => CfRuleInput::Text {
+                operator: text_operator_from_str(&text_operator.get()),
+                value: text_value.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "color_scale" => CfRuleInput::ColorScale {
+                thresholds: scale_rows
+                    .get()
+                    .iter()
+                    .map(|row| {
+                        Ok(ColorScaleThreshold {
+                            cfvo: super::draft::threshold(&row.kind.get(), &row.value.get())?
+                                .ok_or("Choose a scale threshold")?,
+                            color: Color::from_rgb(&row.color.get()).unwrap_or(Color::None),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+            },
+            "duplicate" => CfRuleInput::DuplicateValues {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "blanks" => CfRuleInput::Blanks {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "unique" => CfRuleInput::UniqueValues {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "not_blanks" => CfRuleInput::NotBlanks {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "errors" => CfRuleInput::Errors {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "no_errors" => CfRuleInput::NoErrors {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "above_average" => CfRuleInput::AboveAverage {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "below_average" => CfRuleInput::BelowAverage {
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "top10" => CfRuleInput::Top10 {
+                rank: rank_text
+                    .get()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0 && (!percent.get() || *n <= 100))
+                    .ok_or_else(|| "Enter a valid rank".to_string())?,
+                percent: percent.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "bottom10" => CfRuleInput::Bottom10 {
+                rank: rank_text
+                    .get()
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0 && (!percent.get() || *n <= 100))
+                    .ok_or_else(|| "Enter a valid rank".to_string())?,
+                percent: percent.get(),
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "time_period" => CfRuleInput::TimePeriod {
+                time_period: period_from_str(&period.get()),
+                date1: None,
+                date2: None,
+                format,
+                stop_if_true: stop_if_true.get(),
+            },
+            "data_bar" => CfRuleInput::DataBar {
+                min: super::draft::threshold(&bar_min_kind.get(), &bar_min_value.get())?,
+                max: super::draft::threshold(&bar_max_kind.get(), &bar_max_value.get())?,
+                // Empty picker -> Color::None -> renderer's default bar colors.
+                positive_color: Color::from_rgb(&bar_pos_color.get()).unwrap_or(Color::None),
+                negative_color: Color::from_rgb(&bar_neg_color.get()).unwrap_or(Color::None),
+                is_gradient: bar_gradient.get(),
+                show_value: bar_show_value.get(),
+            },
+            "icon_set" => CfRuleInput::IconSet {
+                thresholds: icon_rows
+                    .get()
+                    .iter()
+                    .map(|r| {
+                        let current = IconThreshold {
+                            icon: icon_from_str(&r.icon.get()),
+                            cfvo: super::draft::threshold(&r.kind.get(), &r.value.get())?
+                                .ok_or_else(|| "Choose an icon threshold".to_string())?,
+                            color: Color::from_rgb(&r.color.get()).unwrap_or(Color::None),
+                            is_strict: r.strict.get(),
+                        };
+                        Ok(r.source.with_value(|source| {
+                            source.as_ref().map_or_else(
+                                || current.clone(),
+                                |(original, baseline)| {
+                                    super::draft::patch_icon(original, baseline, &current)
+                                },
+                            )
+                        }))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
+                show_value: icon_show_value.get(),
+            },
+            "icon_rating" => {
+                let max: usize = rating_max
+                    .get()
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n| (1..=10).contains(n))
+                    .ok_or_else(|| "Enter an icon count from 1 to 10".to_string())?;
+                let rows = rating_rows.get();
+                if rows.len() != max {
+                    return Err("Choose an icon count from 1 to 10".into());
+                }
+                let thresholds = rows
+                    .iter()
+                    .map(|row| {
+                        Ok((
+                            super::draft::threshold(&row.kind.get(), &row.value.get())?
+                                .ok_or("Choose a rating threshold")?,
+                            row.inclusive.get(),
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                CfRuleInput::IconRating {
+                    icon: icon_from_str(&rating_icon.get()),
+                    color: Color::from_rgb(&rating_color.get()).unwrap_or(Color::None),
+                    thresholds,
+                    show_value: rating_show_value.get(),
+                }
+            }
+            _ => return Err("Choose a supported rule type".into()),
+        })
+    };
+
     // When editing_cf_rule changes, populate the local signals.
     Effect::new(move |_| {
         if let Some(edit) = &state.editing_cf_rule.get() {
+            save_error.set(None);
+            selected_operator.set("greater_than".into());
+            formula_text.set(String::new());
+            formula2_text.set(String::new());
+            text_value.set(String::new());
+            text_operator.set("contains".into());
+            rank_text.set("10".into());
+            percent.set(false);
+            period.set("today".into());
+            fill_color.set("#a5d6a7".into());
+            font_color.set("#000000".into());
+            bold.set(false);
+            stop_if_true.set(false);
+            bar_pos_color.set("#638ec6".into());
+            bar_neg_color.set("#ff0000".into());
+            bar_gradient.set(true);
+            bar_show_value.set(true);
+            bar_min_kind.set("auto".into());
+            bar_max_kind.set("auto".into());
+            bar_min_value.set(String::new());
+            bar_max_value.set(String::new());
+            scale_rows.set(
+                families::scale_preset(0, false)
+                    .iter()
+                    .map(alloc_scale_row)
+                    .collect(),
+            );
+            scale_midpoint.set_value(None);
+            icon_rows.set(
+                families::icon_preset(0)
+                    .iter()
+                    .map(|stop| {
+                        let (kind, value) = cfvo_to_ui(&Some(stop.cfvo.clone()));
+                        alloc_icon_row(
+                            icon_to_str(&stop.icon),
+                            kind,
+                            &value,
+                            &color_to_str(model, &stop.color),
+                            stop.is_strict,
+                        )
+                    })
+                    .collect(),
+            );
+            icon_show_value.set(true);
+            rating_show_value.set(true);
+            rating_icon.set("star".into());
+            rating_color.set("#fbc02d".into());
+            rating_max.set("5".into());
+            rating_rows.set(
+                (0..5)
+                    .map(|index| alloc_rating_row(&Cfvo::Percent(index as f64 * 20.0), true))
+                    .collect(),
+            );
+            cell_kind.set("cell_is".into());
+            icons_kind.set("icon_set".into());
             range_text.set(edit.range.clone());
             match &edit.rule {
                 CfRuleInput::CellIs {
@@ -650,7 +967,8 @@ pub fn CfRuleEditor() -> impl IntoView {
                     restore_format(format);
                     stop_if_true.set(*s);
                 }
-                CfRuleInput::ColorScale { .. } => {
+                CfRuleInput::ColorScale { thresholds } => {
+                    scale_rows.set(thresholds.iter().map(alloc_scale_row).collect());
                     selected_rule_type.set("color_scale".into());
                     operator_visible.set(false);
                     formula2_visible.set(false);
@@ -790,13 +1108,24 @@ pub fn CfRuleEditor() -> impl IntoView {
                             .iter()
                             .map(|t| {
                                 let (kind, value) = cfvo_to_ui(&Some(t.cfvo.clone()));
-                                alloc_icon_row(
+                                let row = alloc_icon_row(
                                     icon_to_str(&t.icon),
                                     kind,
                                     &value,
                                     &color_to_str(model, &t.color),
                                     t.is_strict,
-                                )
+                                );
+                                row.source.set_value(Some((
+                                    t.clone(),
+                                    IconThreshold {
+                                        icon: icon_from_str(&row.icon.get_untracked()),
+                                        cfvo: t.cfvo.clone(),
+                                        color: Color::from_rgb(&row.color.get_untracked())
+                                            .unwrap_or(Color::None),
+                                        is_strict: t.is_strict,
+                                    },
+                                )));
+                                row
                             })
                             .collect(),
                     );
@@ -816,222 +1145,202 @@ pub fn CfRuleEditor() -> impl IntoView {
                     rating_icon.set(icon_to_str(icon).into());
                     rating_color.set(color_to_str(model, color));
                     rating_max.set(thresholds.len().to_string());
-                    rating_thresholds.set(thresholds.clone());
-                    icon_show_value.set(*show_value);
+                    rating_rows.set(
+                        thresholds
+                            .iter()
+                            .map(|(value, inclusive)| alloc_rating_row(value, *inclusive))
+                            .collect(),
+                    );
+                    rating_show_value.set(*show_value);
                 }
             }
+            let kind = selected_rule_type.get_untracked();
+            match Family::of(&kind) {
+                Family::Cells => cell_kind.set(kind),
+                Family::Icons => icons_kind.set(kind),
+                _ => (),
+            }
+            baseline.set(untrack(|| build_rule().ok()));
         }
     });
 
-    // `None` for a rule-type key without a build arm — a state that only a
-    // RULE_TYPES/build mismatch can produce. Surfacing it beats the old
-    // fallback, which silently saved a blank CellIs over the user's rule.
-    let build_rule = move || -> Option<CfRuleInput> {
-        let format = Dxf {
-            font: if bold.get() || !font_color.get().is_empty() {
-                let mut f = DxfFont::default();
-                if bold.get() {
-                    f.b = Some(true);
-                }
-                if !font_color.get().is_empty() {
-                    f.color = Color::from_rgb(&font_color.get()).unwrap_or(Color::None);
-                }
-                Some(f)
-            } else {
-                None
-            },
-            fill: if fill_color.get().is_empty() {
-                None
-            } else {
-                Some(Fill {
-                    color: Color::from_rgb(&fill_color.get()).unwrap_or(Color::None),
-                })
-            },
-            ..Default::default()
+    // Evaluate dirty state at the exit action, before reactive effects can lag behind input.
+    state.cf_dirty.set_value(Some(Callback::new(move |()| {
+        let Some(edit) = state.editing_cf_rule.get_untracked() else {
+            return false;
         };
+        let (Ok(candidate), Some(loaded)) = (untrack(build_rule), baseline.get_untracked()) else {
+            return true;
+        };
+        range_text.get_untracked() != edit.range
+            || super::draft::patch(&edit.rule, &loaded, &candidate) != edit.rule
+    })));
+    on_cleanup(move || {
+        state.cf_dirty.set_value(None);
+        state.range_capture.set(None);
+        state.cf_draft_inspection.set(None);
+    });
 
-        Some(match selected_rule_type.get().as_str() {
-            "cell_is" => CfRuleInput::CellIs {
-                operator: operator_from_str(&selected_operator.get()),
-                formula: formula_text.get(),
-                formula2: if formula2_visible.get() {
-                    Some(formula2_text.get())
-                } else {
-                    None
-                },
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "formula" => CfRuleInput::Formula {
-                formula: formula_text.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "text" => CfRuleInput::Text {
-                operator: text_operator_from_str(&text_operator.get()),
-                value: text_value.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "color_scale" => CfRuleInput::ColorScale {
-                thresholds: vec![
-                    ColorScaleThreshold {
-                        cfvo: Cfvo::Min,
-                        color: Color::Rgb("#63be7b".into()),
-                    },
-                    ColorScaleThreshold {
-                        cfvo: Cfvo::Max,
-                        color: Color::Rgb("#f8696b".into()),
-                    },
-                ],
-            },
-            "duplicate" => CfRuleInput::DuplicateValues {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "blanks" => CfRuleInput::Blanks {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "unique" => CfRuleInput::UniqueValues {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "not_blanks" => CfRuleInput::NotBlanks {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "errors" => CfRuleInput::Errors {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "no_errors" => CfRuleInput::NoErrors {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "above_average" => CfRuleInput::AboveAverage {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "below_average" => CfRuleInput::BelowAverage {
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "top10" => CfRuleInput::Top10 {
-                rank: rank_text.get().trim().parse().unwrap_or(10),
-                percent: percent.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "bottom10" => CfRuleInput::Bottom10 {
-                rank: rank_text.get().trim().parse().unwrap_or(10),
-                percent: percent.get(),
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "time_period" => CfRuleInput::TimePeriod {
-                time_period: period_from_str(&period.get()),
-                date1: None,
-                date2: None,
-                format,
-                stop_if_true: stop_if_true.get(),
-            },
-            "data_bar" => CfRuleInput::DataBar {
-                min: cfvo_from_ui(&bar_min_kind.get(), &bar_min_value.get()),
-                max: cfvo_from_ui(&bar_max_kind.get(), &bar_max_value.get()),
-                // Empty picker -> Color::None -> renderer's default bar colors.
-                positive_color: Color::from_rgb(&bar_pos_color.get()).unwrap_or(Color::None),
-                negative_color: Color::from_rgb(&bar_neg_color.get()).unwrap_or(Color::None),
-                is_gradient: bar_gradient.get(),
-                show_value: bar_show_value.get(),
-            },
-            "icon_set" => CfRuleInput::IconSet {
-                thresholds: icon_rows
-                    .get()
-                    .iter()
-                    .map(|r| IconThreshold {
-                        icon: icon_from_str(&r.icon.get()),
-                        cfvo: cfvo_from_ui(&r.kind.get(), &r.value.get())
-                            .unwrap_or(Cfvo::Percent(0.0)),
-                        color: Color::from_rgb(&r.color.get()).unwrap_or(Color::None),
-                        is_strict: r.strict.get(),
-                    })
-                    .collect(),
-                show_value: icon_show_value.get(),
-            },
-            "icon_rating" => {
-                let max: usize = rating_max.get().trim().parse().unwrap_or(5).clamp(1, 10);
-                let stored = rating_thresholds.get();
-                // Keep the loaded thresholds while the count is unchanged;
-                // regenerate evenly spaced stops only when `max` moved.
-                let thresholds = if stored.len() == max {
-                    stored
-                } else {
-                    (0..max)
-                        .map(|i| (Cfvo::Percent(100.0 * i as f64 / max as f64), true))
-                        .collect()
-                };
-                CfRuleInput::IconRating {
-                    icon: icon_from_str(&rating_icon.get()),
-                    color: Color::from_rgb(&rating_color.get()).unwrap_or(Color::None),
-                    thresholds,
-                    show_value: icon_show_value.get(),
-                }
-            }
-            _ => return None,
-        })
-    };
+    Effect::new(move |_| {
+        let edit = state.editing_cf_rule.get();
+        let range = range_text.get();
+        state
+            .cf_draft_inspection
+            .set(edit.map(|edit| super::inspection::draft_projection(edit.owner, &range)));
+    });
+
+    Effect::new(move |_| {
+        let _ = state.events.structure.get();
+        let _ = state.events.format.get();
+        let _ = state.events.navigation.get();
+        let _ = state.current_uuid.get();
+        let edit = state.editing_cf_rule.get();
+        let conflict = edit.as_ref().and_then(|edit| {
+            edit.owner
+                .validate(
+                    state.workbook_generation.get_value(),
+                    state.events.cf_structure_seq.get_value(),
+                )
+                .and_then(|()| model.with_value(|m| edit.source.check_source(m, edit.index)))
+                .err()
+        });
+        if conflict.is_some() || (edit.is_some() && !can_capture()) {
+            state.range_capture.set(None);
+        }
+        state.cf_conflict.set(conflict);
+    });
+    Effect::new(move |_| {
+        if state.range_capture.get() != Some(RangeCaptureTarget::CfFormula) {
+            cf_formula_prev_span.set(None);
+        }
+    });
 
     let save = move |_: web_sys::MouseEvent| {
         let Some(edit) = state.editing_cf_rule.get() else {
             return;
         };
-        let Some(rule) = build_rule() else {
-            state.status.set(Some(StatusMessage::Error(format!(
-                "No rule builder for type \"{}\"",
-                selected_rule_type.get()
-            ))));
-            return;
-        };
-        let range = range_text.get();
-        if range.is_empty() {
+        if let Err(error) = edit.owner.validate(
+            state.workbook_generation.get_value(),
+            state.events.cf_structure_seq.get_value(),
+        ) {
+            state.cf_conflict.set(Some(error));
             return;
         }
-
-        // Target the sheet pinned when the edit began, not the live selection:
-        // the CF drawer is non-modal, so the user may have switched sheets (#18).
+        let candidate = match build_rule() {
+            Ok(rule) => rule,
+            Err(error) => {
+                save_error.set(Some(error.clone()));
+                state.status.set(Some(StatusMessage::Error(error)));
+                return;
+            }
+        };
+        let Some(loaded) = baseline.get_untracked() else {
+            state.status.set(Some(StatusMessage::Error(
+                "Reload this rule before saving".into(),
+            )));
+            return;
+        };
+        let rule = super::draft::patch(&edit.rule, &loaded, &candidate);
+        let range = range_text.get();
         let sheet = edit.sheet;
-        let result = if let Some(index) = edit.index {
-            try_mutate(model, EvaluationMode::Immediate, |m| {
-                m.update_conditional_formatting(sheet, index, &range, rule)
-            })
-        } else {
-            try_mutate(model, EvaluationMode::Immediate, |m| {
-                m.add_conditional_formatting(sheet, &range, rule)
-            })
+        // Check no-op before the mutation wrapper, which otherwise evaluates.
+        let prepared = model.with_value(|m| edit.source.prepare(m, edit.index, &range, &rule));
+        let result = match prepared {
+            Ok(super::commands::ApplyOutcome::Unchanged) => {
+                Ok(super::commands::ApplyOutcome::Unchanged)
+            }
+            Ok(_) => {
+                let mut outcome = super::commands::ApplyOutcome::Unchanged;
+                try_mutate(model, EvaluationMode::Immediate, |m| {
+                    outcome = edit.source.apply(m, edit.index, &range, rule)?;
+                    Ok::<(), String>(())
+                })
+                .map(|()| outcome)
+            }
+            Err(error) => Err(error),
         };
 
         match result {
-            Ok(()) => {
-                state.editing_cf_rule.set(None);
+            Ok(outcome) => {
+                state.finish_cf_exit(CfExit::Manager);
+                if outcome == super::commands::ApplyOutcome::Unchanged {
+                    return;
+                }
                 state.emit_event(SpreadsheetEvent::Format(
                     FormatEvent::ConditionalFormattingChanged { sheet },
                 ));
+                let inspection = model.with_value(|model| -> Result<_, String> {
+                    if model.get_selected_sheet() != sheet {
+                        return Ok(None);
+                    }
+                    let rules = model.get_conditional_formatting_list(sheet)?;
+                    let index = edit
+                        .index
+                        .map(|index| index as usize)
+                        .or_else(|| rules.iter().map(|rule| rule.index).max());
+                    let Some(view) = rules.iter().find(|view| Some(view.index) == index) else {
+                        return Ok(None);
+                    };
+                    Ok(Some(super::inspection::CfInspection {
+                        owner: edit.owner,
+                        source: super::commands::SourceSnapshot::capture(model, sheet)?,
+                        index: view.index as u32,
+                        areas: super::ranges::parse_ranges(&view.range)?,
+                    }))
+                });
+                match inspection {
+                    Ok(inspection) => {
+                        if let Some(inspection) = &inspection {
+                            WorkbookState::focus_cf_element(&format!(
+                                "cf-rule-{}",
+                                inspection.index
+                            ));
+                        }
+                        state.cf_inspection.set(inspection);
+                    }
+                    Err(error) => {
+                        state.cf_inspection.set(None);
+                        state.status.set(Some(StatusMessage::Error(error)));
+                    }
+                }
             }
             // Editor stays open with its data intact so the user can correct
             // the rule instead of losing it.
-            Err(e) => state.status.set(Some(StatusMessage::Error(e))),
+            Err(error) => {
+                save_error.set(Some(error.clone()));
+                state.status.set(Some(StatusMessage::Error(error)));
+            }
         }
     };
 
-    let cancel = move |_: web_sys::MouseEvent| {
-        state.editing_cf_rule.set(None);
+    let choose_kind = move |kind: String| {
+        state.range_capture.set(None);
+        cf_formula_prev_span.set(None);
+        operator_visible.set(kind == "cell_is");
+        formula2_visible.set(
+            kind == "cell_is"
+                && matches!(
+                    operator_from_str(&selected_operator.get_untracked()),
+                    ValueOperator::Between | ValueOperator::NotBetween
+                ),
+        );
+        formula_visible.set(kind == "cell_is" || kind == "formula");
+        text_visible.set(kind == "text");
+        format_visible.set(Family::of(&kind) == Family::Cells);
+        match Family::of(&kind) {
+            Family::Cells => cell_kind.set(kind.clone()),
+            Family::Icons => icons_kind.set(kind.clone()),
+            _ => (),
+        }
+        selected_rule_type.set(kind);
+        save_error.set(None);
     };
+    let cancel = move |_: web_sys::MouseEvent| state.request_cf_exit(CfExit::Manager);
 
     let editing = move || state.editing_cf_rule.get().is_some();
 
     view! {
-        <div class="cfm-editor">
+        <div class="cfm-editor" style:display=move || if editing() { "flex" } else { "none" }>
             <Show
                 when=editing
                 fallback=move || view! {
@@ -1041,28 +1350,26 @@ pub fn CfRuleEditor() -> impl IntoView {
                 }
             >
                 <div class="cfm-editor-form">
+                    <div class="cfm-editor-header">
+                        <button id="cf-editor-back" class="cfm-btn-cancel" on:click=cancel>"Back to rules"</button>
+                        <span>{move || state.editing_cf_rule.get().map(|edit| if edit.index.is_some() { "Edit rule" } else { "New rule" })}</span>
+                    </div>
+                    <div class="cfm-editor-fields">
                     {/* Rule type selector */}
+                    <div class="cfm-family-tabs" role="group" aria-label="Rule family">
+                        {Family::ALL.into_iter().map(|(family, label)| view! {
+                            <button type="button" class="cfm-family-tab" aria-pressed=move || (Family::of(&selected_rule_type.get()) == family).to_string()
+                                on:click=move |_| choose_kind(match family {
+                                    Family::Cells => cell_kind.get_untracked(), Family::Scales => "color_scale".into(),
+                                    Family::Bars => "data_bar".into(), Family::Icons => icons_kind.get_untracked(),
+                                })>{label}</button>
+                        }).collect_view()}
+                    </div>
                     <div class="cfm-field">
                         <label class="cfm-label">"Rule Type"</label>
                         <select
                             class="cfm-select"
-                            on:change=move |ev| {
-                                let val = event_target_value(&ev);
-                                let is_between = val == "cell_is"
-                                    && matches!(
-                                        operator_from_str(&selected_operator.get()),
-                                        ValueOperator::Between | ValueOperator::NotBetween
-                                    );
-                                formula2_visible.set(is_between);
-                                operator_visible.set(val == "cell_is");
-                                formula_visible.set(val == "cell_is" || val == "formula");
-                                text_visible.set(val == "text");
-                                format_visible.set(!matches!(
-                                    val.as_str(),
-                                    "color_scale" | "data_bar" | "icon_set" | "icon_rating"
-                                ));
-                                selected_rule_type.set(val);
-                            }
+                            on:change=move |ev| choose_kind(event_target_value(&ev))
                         >
                             {RULE_TYPES.iter().map(|(val, label)| {
                                 let val = val.to_string();
@@ -1080,10 +1387,16 @@ pub fn CfRuleEditor() -> impl IntoView {
                         <label class="cfm-label">"Range"</label>
                         <RangePickerInput
                             value=range_text
+                            capture_allowed=Callback::new(move |()| can_capture())
+                            owner_sheet=Signal::derive(move || state.editing_cf_rule.get().map_or(u32::MAX, |e| e.sheet))
                             target=RangeCaptureTarget::CfRange
                             format=RangeFormat::SheetRelative
                             placeholder="e.g. A1:C10"
                         />
+                        <super::inspection::CfAreaLabels text=Signal::derive(move || range_text.get()) />
+                        <Show when=move || state.cf_draft_inspection.get().is_some_and(|draft| draft.areas.is_err())>
+                            <p class="cfm-range-error" role="status">{move || state.cf_draft_inspection.get().and_then(|draft| draft.areas.err())}</p>
+                        </Show>
                         <Show when=move || {
                             state.range_capture.get() == Some(RangeCaptureTarget::CfRange)
                         }>
@@ -1125,6 +1438,7 @@ pub fn CfRuleEditor() -> impl IntoView {
                                     refs=formula_refs
                                     is_error=formula_is_error
                                     on_input=on_formula_input
+                                    on_cursor=Callback::new(move |position| formula_cursor.set(utf16_offset_to_byte(&formula_text.get_untracked(), position)))
                                     placeholder="e.g. 100 or =$B$1"
                                 />
                                 <button
@@ -1224,13 +1538,56 @@ pub fn CfRuleEditor() -> impl IntoView {
                     <Show when=move || formula2_visible.get()>
                         <div class="cfm-field">
                             <label class="cfm-label">"And"</label>
-                            <input
-                                class="cfm-input"
-                                type="text"
-                                prop:value=formula2_text
-                                on:input=move |ev| formula2_text.set(event_target_value(&ev))
-                                placeholder="e.g. 200"
-                            />
+                            <super::formula_value::CfFormulaValue value=formula2_text field=CfFormulaField::SecondValue />
+                        </div>
+                    </Show>
+
+                    <Show when=move || selected_rule_type.get() == "color_scale">
+                        <div class="cfm-section cfm-scale-editor">
+                            <span class="cfm-section-title">"Color scale"</span>
+                            <label class="cfm-label" for="cf-scale-count">"Number of stops"</label>
+                            <select id="cf-scale-count" class="cfm-select" on:change=move |event| {
+                                let count = if event_target_value(&event) == "3" { 3 } else { 2 };
+                                let rows = scale_rows.get_untracked();
+                                if rows.len() != count {
+                                    if rows.len() == 3 { scale_midpoint.set_value(Some(rows[1])); }
+                                    let defaults = families::scale_preset(0, false);
+                                    let first = rows.first().copied().unwrap_or_else(|| alloc_scale_row(&defaults[0]));
+                                    let last = rows.last().copied().unwrap_or_else(|| alloc_scale_row(&defaults[1]));
+                                    let mut next = vec![first];
+                                    if count == 3 { next.push(scale_midpoint.get_value().unwrap_or_else(|| alloc_scale_row(&families::scale_preset(0, true)[1]))); }
+                                    next.push(last); scale_rows.set(next);
+                                }
+                            }>
+                                <option value="2" selected=move || scale_rows.get().len() == 2>"Two stops"</option>
+                                <option value="3" selected=move || scale_rows.get().len() == 3>"Three stops"</option>
+                                <Show when=move || !matches!(scale_rows.get().len(), 2 | 3)>
+                                    <option value="imported" selected=true>"Imported stops"</option>
+                                </Show>
+                            </select>
+                            <div class="cfm-presets" aria-label="Scale presets">
+                                {families::SCALE_PRESETS.iter().enumerate().map(|(index, (label, _))| view! {
+                                    <button type="button" class="cfm-preset" title="Replace scale thresholds and colors"
+                                        class:cfm-preset-active=move || build_rule().ok() == Some(CfRuleInput::ColorScale { thresholds: families::scale_preset(index, scale_rows.get().len() == 3) })
+                                        on:click=move |_| { scale_midpoint.set_value(None); scale_rows.set(families::scale_preset(index, scale_rows.get_untracked().len() == 3).iter().map(alloc_scale_row).collect()); }>{*label}</button>
+                                }).collect_view()}
+                            </div>
+                            <span class="cfm-editor-preview cfm-scale-preview" aria-label="Illustrative scale sample" style=move || {
+                                let colors = scale_rows.get().iter().map(|row| HexColor::new(row.color.get()).map(|color| color.as_str().to_owned()).unwrap_or_else(|_| "transparent".into())).collect::<Vec<_>>();
+                                format!("background:linear-gradient(to right,{})", colors.join(","))
+                            }></span>
+                            <For each=move || { scale_rows.get().into_iter().enumerate().collect::<Vec<_>>() } key=|(_, row)| row.id children=move |(position, row)| {
+                                let (hex, on_color) = hex_bridge(row.color);
+                                view! {
+                                    <fieldset class="cfm-threshold-row"><legend>{format!("Stop {}", position + 1)}</legend>
+                                        <CfvoField label="Threshold" field=CfFormulaField::ScaleStop(row.id) kind=row.kind value=row.value allow_auto=false />
+                                        <label class="cfm-label">"Color"</label>
+                                        <ColorPicker color_type=ColorType::Generic current_color=hex on_color_change=on_color>
+                                            <div class="cp-bar" style=move || format!("background:{}", row.color.get()) />
+                                        </ColorPicker>
+                                    </fieldset>
+                                }
+                            } />
                         </div>
                     </Show>
 
@@ -1238,6 +1595,19 @@ pub fn CfRuleEditor() -> impl IntoView {
                     <Show when=move || bar_visible.get()>
                         <div class="cfm-section">
                             <span class="cfm-section-title">"Data Bar"</span>
+                            <div class="cfm-presets" aria-label="Data bar color presets">
+                                {families::BAR_PRESETS.into_iter().map(|(label, positive, negative)| view! {
+                                    <button type="button" class="cfm-preset" title="Change positive and negative colors"
+                                        class:cfm-preset-active=move || bar_pos_color.get().eq_ignore_ascii_case(positive) && bar_neg_color.get().eq_ignore_ascii_case(negative)
+                                        on:click=move |_| { bar_pos_color.set(positive.into()); bar_neg_color.set(negative.into()); }>{label}</button>
+                                }).collect_view()}
+                            </div>
+                            <span class="cfm-editor-preview" aria-label="Illustrative data bar sample for minus five and ten" style=move || {
+                                let positive = bar_pos_hex.get().map(|color| color.as_str().to_owned()).unwrap_or_else(|| "transparent".into());
+                                let negative = bar_neg_hex.get().map(|color| color.as_str().to_owned()).unwrap_or_else(|| "transparent".into());
+                                if bar_gradient.get() { format!("background:linear-gradient(to right,{negative},transparent 33%,{positive});") }
+                                else { format!("background:linear-gradient(to right,{negative} 0% 32%,transparent 32% 34%,{positive} 34% 100%);") }
+                            }></span>
                             <div class="cfm-field-row">
                                 <label class="cfm-label">"Positive"</label>
                                 <ColorPicker
@@ -1290,25 +1660,39 @@ pub fn CfRuleEditor() -> impl IntoView {
                                     "Show value"
                                 </label>
                             </div>
-                            <CfvoField label="Min" endpoint="min" kind=bar_min_kind value=bar_min_value />
-                            <CfvoField label="Max" endpoint="max" kind=bar_max_kind value=bar_max_value />
+                            <CfvoField label="Min" field=CfFormulaField::BarMinimum kind=bar_min_kind value=bar_min_value />
+                            <CfvoField label="Max" field=CfFormulaField::BarMaximum kind=bar_max_kind value=bar_max_value />
                         </div>
                     </Show>
 
                     {/* Icon set thresholds (IconSet only), lowest bucket first */}
                     <Show when=move || icon_set_visible.get()>
                         <div class="cfm-section">
-                            <span class="cfm-section-title">"Icon Set (low -> high)"</span>
+                            <span class="cfm-section-title">"Icon set (high to low)"</span>
+                            <div class="cfm-presets" aria-label="Icon presets">
+                                {families::ICON_PRESETS.into_iter().enumerate().map(|(index, label)| view! {
+                                    <button type="button" class="cfm-preset" title="Replace icon thresholds, colors, and comparisons"
+                                        class:cfm-preset-active=move || build_rule().ok() == Some(CfRuleInput::IconSet { thresholds: families::icon_preset(index), show_value: icon_show_value.get() })
+                                        on:click=move |_| icon_rows.set(families::icon_preset(index).iter().map(|stop| {
+                                            let (kind, value) = cfvo_to_ui(&Some(stop.cfvo.clone()));
+                                            alloc_icon_row(icon_to_str(&stop.icon), kind, &value, &color_to_str(model, &stop.color), stop.is_strict)
+                                        }).collect())>{label}</button>
+                                }).collect_view()}
+                            </div>
+                            <span class="cfm-editor-preview" aria-label="Illustrative icons in high to low order">{move || families::high_to_low(&icon_rows.get()).into_iter().map(|row| view! {
+                                <span style=format!("color:{}", row.color.get())>{super::presentation::icon_symbol(&icon_from_str(&row.icon.get()))}</span>
+                            }).collect_view()}</span>
                             <For
-                                each=move || icon_rows.get()
+                                each=move || families::high_to_low(&icon_rows.get())
                                 key=|row: &IconRow| row.id
                                 children=move |row: IconRow| {
                                     let (row_hex, on_row_color) = hex_bridge(row.color);
                                     let id = row.id;
                                     view! {
+                                        <fieldset class="cfm-threshold-row"><legend>{move || if icon_rows.with(|rows| rows.first().is_some_and(|first| first.id == row.id)) && row.kind.get() == "min" && row.strict.get() { "Otherwise" } else { "Lower bound" }}</legend>
                                         <div class="cfm-field-row">
                                             <select
-                                                class="cfm-select"
+                                                class="cfm-select" aria-label="Icon"
                                                 on:change=move |ev| row.icon.set(event_target_value(&ev))
                                             >
                                                 {ICONS.iter().map(|(val, label)| {
@@ -1322,7 +1706,7 @@ pub fn CfRuleEditor() -> impl IntoView {
                                             </select>
                                             <select
                                                 class="cfm-select"
-                                                on:change=move |ev| row.strict.set(event_target_value(&ev) == "gte")
+                                                aria-label="Threshold comparison" on:change=move |ev| row.strict.set(event_target_value(&ev) == "gte")
                                             >
                                                 <option value="gte" selected=move || row.strict.get()>"≥"</option>
                                                 <option value="gt" selected=move || !row.strict.get()>">"</option>
@@ -1355,11 +1739,12 @@ pub fn CfRuleEditor() -> impl IntoView {
                                         </div>
                                         <CfvoField
                                             label="Threshold"
-                                            endpoint="min"
+                                            field=CfFormulaField::IconThreshold(row.id)
                                             kind=row.kind
                                             value=row.value
                                             allow_auto=false
                                         />
+                                        </fieldset>
                                     }
                                 }
                             />
@@ -1367,7 +1752,7 @@ pub fn CfRuleEditor() -> impl IntoView {
                                 class="cfm-btn-new"
                                 type="button"
                                 on:click=move |_| icon_rows.update(|rows| {
-                                    rows.push(alloc_icon_row("arrow_up", "percent", "50", "", true));
+                                    rows.push(alloc_icon_row("arrow_up", "percent", "100", "", true));
                                 })
                             >
                                 "+ Add Threshold"
@@ -1389,6 +1774,14 @@ pub fn CfRuleEditor() -> impl IntoView {
                     <Show when=move || rating_visible.get()>
                         <div class="cfm-section">
                             <span class="cfm-section-title">"Rating"</span>
+                            <div class="cfm-presets" aria-label="Rating symbol presets">
+                                {[("Stars", "star", "#fbc02d"), ("Hearts", "heart", "#e53935")].into_iter().map(|(label, icon, color)| view! {
+                                    <button type="button" class="cfm-preset" title="Change rating symbol and color"
+                                        class:cfm-preset-active=move || rating_icon.get() == icon && rating_color.get().eq_ignore_ascii_case(color)
+                                        on:click=move |_| { rating_icon.set(icon.into()); rating_color.set(color.into()); }>{label}</button>
+                                }).collect_view()}
+                            </div>
+                            <span class="cfm-editor-preview" aria-label="Illustrative rating sample" style=move || format!("color:{}", rating_color.get())>{move || super::presentation::icon_symbol(&icon_from_str(&rating_icon.get())).repeat(rating_rows.get().len().min(10))}</span>
                             <div class="cfm-field">
                                 <label class="cfm-label">"Icon"</label>
                                 <select
@@ -1429,15 +1822,31 @@ pub fn CfRuleEditor() -> impl IntoView {
                                     min="1"
                                     max="10"
                                     prop:value=rating_max
-                                    on:input=move |ev| rating_max.set(event_target_value(&ev))
+                                    on:input=move |ev| {
+                                        let raw = event_target_value(&ev);
+                                        if let Ok(count) = raw.parse::<usize>() && (1..=10).contains(&count) && rating_rows.get_untracked().len() != count {
+                                            rating_rows.set((0..count).map(|index| alloc_rating_row(&Cfvo::Percent(100.0 * index as f64 / count as f64), true)).collect());
+                                        }
+                                        rating_max.set(raw);
+                                    }
                                 />
                             </div>
+                            <p class="cfm-threshold-note">"Thresholds run from low to high. Changing the count creates evenly spaced percent thresholds."</p>
+                            <For each=move || rating_rows.get() key=|row| row.id children=move |row| view! {
+                                <fieldset class="cfm-threshold-row"><legend>"Rating threshold"</legend>
+                                    <select class="cfm-select" aria-label="Rating comparison" on:change=move |event| row.inclusive.set(event_target_value(&event) == "gte")>
+                                        <option value="gte" selected=move || row.inclusive.get()>"≥"</option>
+                                        <option value="gt" selected=move || !row.inclusive.get()>">"</option>
+                                    </select>
+                                    <CfvoField label="Threshold" field=CfFormulaField::RatingThreshold(row.id) kind=row.kind value=row.value allow_auto=false />
+                                </fieldset>
+                            } />
                             <div class="cfm-field-row">
                                 <label class="cfm-checkbox-label">
                                     <input
                                         type="checkbox"
-                                        prop:checked=icon_show_value
-                                        on:change=move |ev| icon_show_value.set(event_target_checked(&ev))
+                                        prop:checked=rating_show_value
+                                        on:change=move |ev| rating_show_value.set(event_target_checked(&ev))
                                     />
                                     "Show value"
                                 </label>
@@ -1504,9 +1913,11 @@ pub fn CfRuleEditor() -> impl IntoView {
                         </div>
                     </Show>
 
-                    {/* Action buttons */}
+                    </div>
+                    <Show when=move || save_error.get().is_some()><p class="cfm-save-error" role="alert">{move || save_error.get()}</p></Show>
+                    {/* Action buttons remain outside the scrolling fields. */}
                     <div class="cfm-editor-actions">
-                        <button class="cfm-btn-save" on:click=save>"Save"</button>
+                        <button disabled=move || state.cf_conflict.get().is_some() class="cfm-btn-save" on:click=save>"Save"</button>
                         <button class="cfm-btn-cancel" on:click=cancel>"Cancel"</button>
                     </div>
                 </div>

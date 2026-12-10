@@ -53,9 +53,42 @@
   border-bottom: 1px solid var(--border-inner, #eaecef);
 }
 .nrm-row:hover {
-  background: var(--bg-hover, rgba(0, 0, 0, 0.04));
-  cursor: pointer;
+    background: var(--bg-hover, rgba(0, 0, 0, 0.04));
+    cursor: pointer;
 }
+
+.nrm-name-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.nrm-name-btn:focus-visible {
+    outline: 2px solid var(--accent, #0969da);
+    outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+    .nrm-drawer { width: 100%; }
+    /* A range field is armed: keep the worksheet visible above the drawer,
+       so a pointer can select cells and Save stays reachable below. */
+    .nrm-drawer:has(.rp-arm-active) {
+        top: auto;
+        left: 0;
+        width: 100%;
+        height: auto;
+        max-height: 45vh;
+        border-left: 0;
+        border-top: 1px solid var(--border-color, #d0d7de);
+        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12);
+    }
+    .nrm-drawer:has(.rp-arm-active) .nrm { min-height: 0; }
+}
+
 .nrm-row.active {
   background: var(--bg-active, rgba(9, 105, 218, 0.1));
 }

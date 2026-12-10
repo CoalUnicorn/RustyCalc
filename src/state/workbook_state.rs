@@ -6,6 +6,7 @@ use ironcalc_base::UserModel;
 use ironcalc_base::cf_types::CfRuleInput;
 use leptos::prelude::*;
 
+use crate::components::panels::conditional_formatting::commands::SourceSnapshot;
 use crate::coord::{CellAddress, RefNode, SheetRange};
 use crate::events::*;
 use crate::input::{mouse::CanvasHandle, nav::GridNavigation};
@@ -79,6 +80,14 @@ pub struct WorkbookState {
     /// In-progress rule edit for the CF dialog. `None` while no rule is being
     /// edited (initial state, or after Save / Cancel).
     pub(crate) editing_cf_rule: Split<Option<CfRuleEditState>>,
+    pub(crate) cf_exit: Split<Option<CfExit>>,
+    pub(crate) cf_conflict: Split<Option<String>>,
+    pub(crate) cf_dirty: StoredValue<Option<Callback<(), bool>>, LocalStorage>,
+    pub(crate) cf_inspection:
+        Split<Option<crate::components::panels::conditional_formatting::inspection::CfInspection>>,
+    pub(crate) cf_draft_inspection: Split<
+        Option<crate::components::panels::conditional_formatting::inspection::CfDraftInspection>,
+    >,
     /// Which drawer range field (if any) is currently "armed" to capture the
     /// grid selection. `None` means no field is listening. While `Some`, an
     /// `Effect` in the `RangePickerInput` mirrors every selection change into
@@ -97,8 +106,19 @@ pub enum RangeCaptureTarget {
     /// splices a reference into the formula at the caret (point-mode insert),
     /// rather than replacing the whole field like [`Self::CfRange`].
     CfFormula,
+    CfFormulaField(CfFormulaField),
     /// The Named Range "Refers to" formula (qualified absolute `Sheet1!$B$2:$D$8`).
     NamedRange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfFormulaField {
+    SecondValue,
+    BarMinimum,
+    BarMaximum,
+    ScaleStop(usize),
+    IconThreshold(usize),
+    RatingThreshold(usize),
 }
 
 /// Which drawer panel (if any) is currently open on the right side.
@@ -115,6 +135,8 @@ pub enum ActiveDrawer {
 /// `None` when no rule is being edited (initial state, or after Save/Cancel).
 #[derive(Debug, Clone)]
 pub struct CfRuleEditState {
+    pub(crate) owner: crate::components::panels::conditional_formatting::lifecycle::DraftOwner,
+    pub(crate) source: SourceSnapshot,
     /// The sheet this rule belongs to, pinned when the edit begins. The CF
     /// drawer is non-modal, so without this Save would target whatever sheet is
     /// active at click time, not the one the rule was opened from (#18).
@@ -125,6 +147,14 @@ pub struct CfRuleEditState {
     pub range: String,
     /// The rule being constructed, using IronCalc's `CfRuleInput`.
     pub rule: CfRuleInput,
+}
+
+/// The destination stays pending while the editor retains its local input.
+#[derive(Clone, Debug)]
+pub(crate) enum CfExit {
+    Manager,
+    Drawer(Option<ActiveDrawer>),
+    Edit(Box<CfRuleEditState>),
 }
 
 impl WorkbookState {
@@ -157,8 +187,73 @@ impl WorkbookState {
             active_drawer: Split::new(None),
             editing_named_range: Split::new(None),
             editing_cf_rule: Split::new(None),
+            cf_exit: Split::new(None),
+            cf_conflict: Split::new(None),
+            cf_dirty: StoredValue::new_local(None),
+            cf_inspection: Split::new(None),
+            cf_draft_inspection: Split::new(None),
             range_capture: Split::new(None),
         }
+    }
+
+    pub(crate) fn request_cf_exit(&self, destination: CfExit) {
+        self.range_capture.set(None);
+        let dirty = self.cf_dirty.get_value().is_some_and(|check| check.run(()));
+        if self.editing_cf_rule.get_untracked().is_some() && dirty {
+            self.cf_exit.set(Some(destination));
+        } else {
+            self.finish_cf_exit(destination);
+        }
+    }
+
+    pub(crate) fn finish_cf_exit(&self, destination: CfExit) {
+        self.range_capture.set(None);
+        self.cf_exit.set(None);
+        self.cf_conflict.set(None);
+        match destination {
+            CfExit::Edit(edit) => self.editing_cf_rule.set(Some(*edit)),
+            CfExit::Manager => {
+                let index = self.editing_cf_rule.get_untracked().and_then(|e| e.index);
+                self.editing_cf_rule.set(None);
+                if let Some(index) = index {
+                    Self::focus_cf_element(&format!("cf-rule-{index}"));
+                } else {
+                    Self::focus_cf_element("cf-new");
+                }
+            }
+            CfExit::Drawer(destination) => {
+                self.cf_inspection.set(None);
+                self.cf_draft_inspection.set(None);
+                self.editing_cf_rule.set(None);
+                self.active_drawer.set(destination);
+                Self::focus_cf_element(match destination {
+                    Some(ActiveDrawer::ConditionalFormatting) => "cf-new",
+                    Some(ActiveDrawer::NamedRanges) => "named-ranges-new",
+                    None => "cf-open",
+                });
+            }
+        }
+    }
+
+    pub(crate) fn focus_cf_element(id: &str) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use wasm_bindgen::JsCast;
+            let id = id.to_string();
+            // Rule rows may be replaced by the same action's format event.
+            request_animation_frame(move || {
+                if let Some(element) = document()
+                    .get_element_by_id(&id)
+                    .or_else(|| document().get_element_by_id("cf-new"))
+                    .or_else(|| document().get_element_by_id("workbook"))
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+                {
+                    let _ = element.focus();
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = id;
     }
 
     pub(crate) fn advance_workbook_generation(&self) {
@@ -183,7 +278,11 @@ impl WorkbookState {
         self.active_drawer.set(None);
         self.editing_named_range.set(None);
         self.editing_cf_rule.set(None);
+        self.cf_exit.set(None);
+        self.cf_conflict.set(None);
         self.range_capture.set(None);
+        self.cf_inspection.set(None);
+        self.cf_draft_inspection.set(None);
     }
 
     /// Active point-mode reference as a `RefNode`, or a 1x1 reference at the

@@ -710,6 +710,12 @@ impl CellArea {
         }
     }
 
+    /// Format this area as an A1 reference on the active sheet.
+    pub fn to_a1_relative(self, active: CellAddress) -> String {
+        RefNode::from_cell_area(self.with_sheet(active.sheet), active, "")
+            .to_localized(&active.as_stringify_ctx())
+    }
+
     pub fn with_sheet(self, sheet: u32) -> SheetRange {
         SheetRange { sheet, area: self }
     }
@@ -822,9 +828,7 @@ impl CellAddress {
 /// always on the active sheet, the node carries `sheet_name: None`, so no
 /// `Sheet!` prefix is emitted.
 pub fn selection_a1_relative(model: &UserModel<'static>) -> String {
-    let selection = SheetRange::from_view(model);
-    let active = CellAddress::from_view(model);
-    RefNode::from_cell_area(selection, active, "").to_localized(&active.as_stringify_ctx())
+    CellArea::from_view(model).to_a1_relative(CellAddress::from_view(model))
 }
 
 /// The current selection as a **sheet-qualified absolute** A1 string

@@ -16,6 +16,7 @@
     top: 0;
     right: 0;
     bottom: 0;
+    max-width: 100%;
     background: var(--bg-primary, #ffffff);
     color: var(--text-primary, #1f2328);
     border-left: 1px solid var(--border-color, #d0d7de);

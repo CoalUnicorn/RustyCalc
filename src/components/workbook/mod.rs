@@ -34,7 +34,10 @@ pub fn Workbook() -> impl IntoView {
     let clipboard_store = expect_context::<StoredValue<Option<AppClipboard>, LocalStorage>>();
 
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        if ev.is_composing() || ev.get_modifier_state("AltGraph") {
+        if ev.is_composing()
+            || ev.get_modifier_state("AltGraph")
+            || (ev.key() == "Escape" && state.active_drawer.get_untracked().is_some())
+        {
             return;
         }
         // The workbook textareas suppress browser defaults and still send
@@ -43,7 +46,19 @@ pub fn Workbook() -> impl IntoView {
         if let Some(target) = ev.target() {
             use wasm_bindgen::JsCast;
             if let Ok(el) = target.dyn_into::<web_sys::HtmlElement>() {
+                // Drawer controls own their keys even while a grid edit exists.
+                if el.closest(".drawer").ok().flatten().is_some() {
+                    return;
+                }
                 let tag = el.tag_name().to_ascii_lowercase();
+                // A focused button or link owns Enter, Space and Tab. Let the
+                // browser activate it or move focus instead of routing the key
+                // to the grid.
+                if matches!(tag.as_str(), "button" | "a")
+                    && matches!(ev.key().as_str(), "Enter" | " " | "Tab")
+                {
+                    return;
+                }
                 workbook_editor = state.editing_cell.get_untracked().is_some()
                     && [state.formula_input_ref, state.cell_editor_ref]
                         .into_iter()

@@ -56,6 +56,15 @@ pub fn NamedRangeForm() -> impl IntoView {
 
     let on_cancel = move |_| state.editing_named_range.set(None);
 
+    // A draft that ends cannot keep the grid armed for a field it no longer shows.
+    Effect::new(move |_| {
+        if state.editing_named_range.get().is_none()
+            && state.range_capture.get_untracked() == Some(RangeCaptureTarget::NamedRange)
+        {
+            state.range_capture.set(None);
+        }
+    });
+
     // ── Grid range-picking for "Refers to" ──────────────────────────────────
     // The ⊞ button arms `range_capture`; while armed, a grid selection replaces
     // the ENTIRE formula with `=<Sheet!$A$1>` and re-runs analysis (a named
@@ -255,7 +264,7 @@ pub fn NamedRangeForm() -> impl IntoView {
                         "Select a row to edit, or create a new defined name."
                     </p>
                     <div class="nrm-btns">
-                        <button class="nrm-btn-primary" on:click=on_new>
+                        <button id="named-ranges-new" class="nrm-btn-primary" on:click=on_new>
                             "+ New"
                         </button>
                     </div>

@@ -47,6 +47,10 @@ pub fn RangePickerInput(
     target: RangeCaptureTarget,
     /// A1 shape to write on capture.
     format: RangeFormat,
+    /// When present, capture accepts selections only from this sheet.
+    #[prop(optional)]
+    owner_sheet: Option<Signal<u32>>,
+    #[prop(optional)] capture_allowed: Option<Callback<(), bool>>,
     #[prop(optional, into)] placeholder: String,
 ) -> impl IntoView {
     let state = expect_context::<WorkbookState>();
@@ -54,35 +58,45 @@ pub fn RangePickerInput(
 
     let is_armed = move || state.range_capture.get() == Some(target);
 
-    // Reactive capture: any selection change, while armed for this target,
-    // overwrites the field with the freshly-formatted selection.
+    let can_capture = move || {
+        capture_allowed.is_none_or(|allowed| allowed.run(()))
+            && capture_sheet_matches(
+                owner_sheet.map(|sheet| sheet.get_untracked()),
+                model.with_value(|m| m.get_selected_sheet()),
+            )
+    };
+
     Effect::new(move |_| {
-        // Subscribe to the navigation bus — this is the trigger.
-        if !state
-            .events
-            .navigation
-            .get()
-            .iter()
-            .any(crate::events::NavigationEvent::selects_cells)
-        {
+        let events = state.events.navigation.get();
+        if state.range_capture.get_untracked() != Some(target) {
             return;
         }
-        if state.range_capture.get_untracked() == Some(target)
+        if !can_capture() {
+            state.range_capture.set(None);
+            return;
+        }
+        if events
+            .iter()
+            .any(crate::events::NavigationEvent::selects_cells)
             && crate::input::nav::require_single_area(model, &state)
         {
             value.set(format.apply(model));
         }
     });
 
-    // ⊞ toggles arming. Arming this target implicitly disarms any other
-    // (the signal holds a single `Option`).
     let toggle_arm = move |_: web_sys::MouseEvent| {
         if state.range_capture.get_untracked() == Some(target) {
             state.range_capture.set(None);
-        } else if crate::input::nav::require_single_area(model, &state) {
+        } else if can_capture() && crate::input::nav::require_single_area(model, &state) {
             state.range_capture.set(Some(target));
         }
     };
+
+    on_cleanup(move || {
+        if state.range_capture.get_untracked() == Some(target) {
+            state.range_capture.set(None);
+        }
+    });
 
     // Manual typing disarms so hand-entered text isn't overwritten by a
     // later selection.
@@ -119,5 +133,25 @@ pub fn RangePickerInput(
                 "⊞"
             </button>
         </div>
+    }
+}
+
+fn capture_sheet_matches(owner: Option<u32>, selected: u32) -> bool {
+    owner.is_none_or(|sheet| sheet == selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_sheet_matches;
+
+    #[test]
+    fn pinned_capture_rejects_other_sheets() {
+        assert!(capture_sheet_matches(Some(2), 2));
+        assert!(!capture_sheet_matches(Some(2), 3));
+    }
+
+    #[test]
+    fn unpinned_capture_accepts_qualified_cross_sheet_selection() {
+        assert!(capture_sheet_matches(None, 3));
     }
 }

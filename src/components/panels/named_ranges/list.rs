@@ -54,7 +54,7 @@ pub fn NamedRangesList() -> impl IntoView {
                     >
                         <For
                             each=move || names.get()
-                            key=|d: &DefinedName| (d.name.clone(), d.scope)
+                            key=|d: &DefinedName| (d.name.clone(), d.scope, d.formula.clone())
                             children=move |d| {
                                 let key = (d.name.clone(), d.scope);
                                 let row_class = {
@@ -69,9 +69,24 @@ pub fn NamedRangesList() -> impl IntoView {
                                     let d = d.clone();
                                     move |_| select_row(state, model, &d)
                                 };
+                                let on_name_click = {
+                                    let d = d.clone();
+                                    move |ev: web_sys::MouseEvent| {
+                                        ev.stop_propagation();
+                                        select_row(state, model, &d);
+                                    }
+                                };
                                 view! {
                                     <tr class=row_class on:click=on_click>
-                                        <td class="nrm-name">{d.name.clone()}</td>
+                                        <td class="nrm-name">
+                                            <button
+                                                type="button"
+                                                class="nrm-name-btn"
+                                                on:click=on_name_click
+                                            >
+                                                {d.name.clone()}
+                                            </button>
+                                        </td>
                                         <td class="nrm-scope">{scope_label(d.scope, model)}</td>
                                         <td class="nrm-formula">
                                             <code>{format!("={}", d.formula)}</code>

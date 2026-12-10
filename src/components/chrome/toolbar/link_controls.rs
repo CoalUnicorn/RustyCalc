@@ -14,8 +14,8 @@ use leptos::prelude::*;
 use crate::components::ui::popover::Popover;
 use crate::coord::{CellAddress, CellArea};
 use crate::input::link::{
-    FORMULA_OWNED, LinkAction, LinkKind, SINGLE_CELL_ONLY, committed_link_is_dynamic, execute_link,
-    label_edit,
+    FORMULA_OWNED, LinkAction, LinkKind, LinkTarget, SINGLE_CELL_ONLY, committed_link_is_dynamic,
+    execute_link, label_edit,
 };
 use crate::input::mouse::CanvasHandle;
 use crate::state::{ModelStore, StatusMessage, WorkbookState};
@@ -59,6 +59,7 @@ pub fn LinkButton() -> impl IntoView {
     let seed_label = RwSignal::new(String::new());
     let dynamic = RwSignal::new(false);
     let single_cell = RwSignal::new(true);
+    let link_target = RwSignal::new(None::<LinkTarget>);
 
     let trigger_click = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
@@ -67,6 +68,7 @@ pub fn LinkButton() -> impl IntoView {
                 return;
             }
             let seed = read_seed(model, state, canvas_handle);
+            link_target.set(Some(LinkTarget::capture(model, &state)));
             set_kind.set(seed.kind);
             target.set(seed.target);
             tooltip.set(seed.tooltip);
@@ -81,26 +83,40 @@ pub fn LinkButton() -> impl IntoView {
 
     let apply = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
+        let Some(target_cell) = link_target.get_untracked() else {
+            return;
+        };
         let action = LinkAction::SetLink {
             kind: kind.get_untracked(),
             target_or_location: target.get_untracked().trim().to_string(),
             tooltip: trimmed_option(&tooltip.get_untracked()),
             label: label_edit(&seed_label.get_untracked(), &label.get_untracked()),
         };
-        if let Err(e) = execute_link(&action, model, &state, canvas_handle) {
+        if let Err(e) = execute_link(&action, target_cell, model, &state, canvas_handle) {
             state.status.set(Some(StatusMessage::Error(e.to_string())));
             return;
         }
+        link_target.set(None);
         set_open.set(false);
         refocus_workbook();
     };
 
     let delete = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
-        if let Err(e) = execute_link(&LinkAction::DeleteLink, model, &state, canvas_handle) {
+        let Some(target_cell) = link_target.get_untracked() else {
+            return;
+        };
+        if let Err(e) = execute_link(
+            &LinkAction::DeleteLink,
+            target_cell,
+            model,
+            &state,
+            canvas_handle,
+        ) {
             state.status.set(Some(StatusMessage::Error(e.to_string())));
             return;
         }
+        link_target.set(None);
         set_open.set(false);
         refocus_workbook();
     };
